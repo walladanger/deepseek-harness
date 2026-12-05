@@ -29,18 +29,18 @@
         "DSH-001"
       ],
       "acceptance": "Clean checkout, pinned Node/pnpm, build, launch web and desktop through dsh profiles; capture commands and versions.",
-      "status": "unverified",
-      "owner": null,
+      "status": "review",
+      "owner": "Codex",
       "evidence": [
-        "HANDOVER.md#windows-baseline-preflight records verified Node 24.22.3, pnpm 11.28.5, frozen install, and detected hardware."
+        "HANDOVER.md#dsh-002-clean-windows-baseline records the clean pinned checkout, toolchain, hardware, and both supported launches."
       ],
       "tests": [
-        "Preflight on the documentation integration branch: pnpm run build:artifacts and pnpm run build:check exited 0.",
-        "Native Windows built Web startup smoke passed using the expected-output test command in HANDOVER.md."
+        "Frozen install, eight artifact build gates, two aggregate build checks, and the authenticated Web startup smoke passed on Windows.",
+        "The Desktop launcher reached the application shell over its Desktop Host transport. The smoke quit inspection timed out and the owned processes were cleaned up."
       ],
       "blockers": [],
       "pr": null,
-      "nextAction": "After DSH-001 acceptance, verify the Web and Desktop launches through the supported profiles from a clean checkout."
+      "nextAction": "Review the clean Windows baseline evidence and record the independent decision when DSH-001 has been accepted."
     },
     {
       "id": "DSH-003",

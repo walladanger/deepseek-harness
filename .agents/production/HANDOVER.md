@@ -60,3 +60,17 @@ On native Windows with Node 24.22.3 and pnpm 11.28.5, `pnpm run test:issue-manag
 The [Linux snapshots and artifacts job](https://github.com/walladanger/deepseek-harness/actions/runs/47474337413/job/145531037855) recorded three requests where the Headless DeepSeek defaults test expected two. Its test and overlay match the pinned baseline. On native Windows with the pinned toolchain, `pnpm run test:expected apps/cli/tests/profiles/headless/tests/headless.expected.e2e.ts -t 'keeps provider comments alive'` exited 0 with the focused test passing, using `CI=true` and `DSH_TELEMETRY_DISABLED=1`. The Linux result still needs verification.
 
 [PR #1](https://github.com/walladanger/deepseek-harness/pull/1) remains a draft with no submitted reviews or requested reviewers. The inherited issue and approval workflows still fail on the fork. The next action is to check CI on the template correction and obtain independent review of DSH-001. DSH-002 still requires the clean Windows checkout and supported profile launches after that review.
+
+## 2026-12-04 · DSH-002 clean Windows baseline
+
+Codex ran DSH-002 on the clean `codex/dsh-002-windows-baseline` worktree at the pinned revision in [tracker.json](tracker.json). The owner directed work to proceed while DSH-001 remained in review. The evidence branch `codex/dsh-002-baseline-evidence` is based on the production-guide branch so these records remain separate from PR #1.
+
+Git 2.55.0.windows.5, PowerShell 7.7.0, Node 24.22.3, and pnpm 11.28.5 were verified. `nvidia-smi --query-gpu=index,name,pci.bus_id,memory.total,driver_version --format=csv` confirmed both RTX 3090s at 24,576 MiB each and an RTX 4070 at 12,282 MiB, all on driver 621.14.
+
+- `pnpm install --frozen-lockfile --network-concurrency=4 --fetch-retries=1 --fetch-timeout=20000 --reporter=append-only` exited 0 from the clean checkout.
+- `pnpm run build:artifacts` and `pnpm run build:check` exited 0. All eight artifact gates and both aggregate compiler checks passed.
+- `pnpm run test:expected apps/cli/tests/profiles/web/tests/web-default-isolation.expected.e2e.ts` passed one test with `CI=true` and `DSH_TELEMETRY_DISABLED=1`. The built `dsh --profile web` process authenticated on loopback, returned HTTP 200, and served the expected Client boot graph with mounted Host services.
+- `pnpm --filter @deepseek-ai/dsh-desktop exec install-electron` exited 0 with `ELECTRON_GET_USE_PROXY=1`. `pnpm --filter @deepseek-ai/dsh-desktop run prepare:primary-runtime` exited 1 when started before its Host artifacts were available. After Host bundling, the same command exited 0 and passed runtime dependency and Office round-trip smokes.
+- `pnpm run start:desktop` launched Electron 44.11.5 with isolated Harness and Electron data directories. A loopback DevTools probe verified the `dsh-app://app/` renderer used the Desktop Host transport and rendered the application shell at `#root [data-shell-bottom]`. The first probe closed during plugin loading. The corrected probe observed full shell mount before closing. On quit, the Host inspection timed out and automatic shutdown did not finish within 15 seconds. The probe terminated its own process tree and verified that its loopback listeners closed.
+
+Install, build, Web startup, and Desktop startup evidence is ready for independent review. The quit inspection timeout is a separate observed limitation. DSH-001 review remains open.
