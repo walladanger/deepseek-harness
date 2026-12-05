@@ -16,7 +16,9 @@
       "tests": [
         "Focused Windows Vitest command in HANDOVER.md exited 0: 7 files passed, 204 tests passed, 1 POSIX symlink test skipped."
       ],
-      "blockers": [],
+      "blockers": [
+        "PR #1 awaits independent review and fork configuration for the inherited issue policy and approval workflows. See the integration follow-up in HANDOVER.md."
+      ],
       "pr": "https://github.com/walladanger/deepseek-harness/pull/1",
       "nextAction": "Obtain independent review of the baseline service map and focused test evidence."
     },
@@ -33,7 +35,8 @@
         "HANDOVER.md#windows-baseline-preflight records verified Node 24.22.3, pnpm 11.28.5, frozen install, and detected hardware."
       ],
       "tests": [
-        "Preflight on the documentation integration branch: pnpm run build:artifacts and pnpm run build:check exited 0."
+        "Preflight on the documentation integration branch: pnpm run build:artifacts and pnpm run build:check exited 0.",
+        "Native Windows built Web startup smoke passed using the expected-output test command in HANDOVER.md."
       ],
       "blockers": [],
       "pr": null,

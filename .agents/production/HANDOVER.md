@@ -40,3 +40,13 @@ pnpm run test packages/llm/llm-pi-ai/tests/discovery.spec.ts packages/llm/llm-pi
 Verified Git 2.55.0.windows.5, PowerShell 7.6.9, Node 24.22.3 and pnpm 11.28.5. `nvidia-smi --query-gpu=index,name,pci.bus_id,memory.total,driver_version --format=csv` found two RTX 3090s (24,576 MiB each) and one RTX 4070 (12,282 MiB) with driver 621.14. The production inference target is the two 3090s.
 
 `pnpm install --frozen-lockfile` initially encountered registry resets and timeouts. The successful retry added `--network-concurrency=4 --fetch-retries=1 --fetch-timeout=20000 --reporter=append-only`, exited 0, and installed the Git hooks. DSH-002 follows acceptance of DSH-001. Web and Desktop launch evidence is pending.
+
+## 2026-12-04 · Integration follow-up
+
+On [PR #1](https://github.com/walladanger/deepseek-harness/pull/1), GitHub assigned the queued Linux and Windows jobs to upstream enterprise runner labels. The repository runner inventory reported zero registered self-hosted runners. The PR workflow selectors now fall back to GitHub-hosted `ubuntu-24.04` and `windows-2025` in forks. Explicit Blacksmith and eligible self-hosted selections take precedence.
+
+`pnpm exec vitest run scripts/ci-workflow.spec.ts -t "when the repository is a fork"` reproduced both incorrect runner selections. After the change, `pnpm exec vitest run scripts/ci-workflow.spec.ts` passed all 85 tests. The native Windows `pnpm run doc-sync` rerun passed all 43 gates.
+
+`pnpm run test:expected apps/cli/tests/profiles/web/tests/web-default-isolation.expected.e2e.ts` passed on native Windows with `CI=true` and `DSH_TELEMETRY_DISABLED=1` in the environment. It started the built Web profile on a temporary loopback port, authenticated, received HTTP 200, and verified the delivered client boot graph and mounted Host services. This is build and startup evidence for the current PR checkout. DSH-002 still requires clean-checkout verification and a Desktop launch after DSH-001 acceptance.
+
+DSH-001 awaits independent review. [Issue policy](https://github.com/walladanger/deepseek-harness/actions/runs/47473519308) reads upstream repository configuration from the trusted default branch and received HTTP 404. [Issue lifecycle](https://github.com/walladanger/deepseek-harness/actions/runs/47473519253) lacks its project App client ID. [Weighted approval](https://github.com/walladanger/deepseek-harness/actions/runs/47473520450) reported a startup failure before allocating a job. Review and repository policy configuration are still pending.
