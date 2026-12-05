@@ -29,11 +29,15 @@
       "acceptance": "Clean checkout, pinned Node/pnpm, build, launch web and desktop through dsh profiles; capture commands and versions.",
       "status": "unverified",
       "owner": null,
-      "evidence": [],
-      "tests": [],
+      "evidence": [
+        "HANDOVER.md#windows-baseline-preflight records verified Node 24.22.3, pnpm 11.28.5, frozen install, and detected hardware."
+      ],
+      "tests": [
+        "Preflight on the documentation integration branch: pnpm run build:artifacts and pnpm run build:check exited 0."
+      ],
       "blockers": [],
       "pr": null,
-      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+      "nextAction": "After DSH-001 acceptance, verify the Web and Desktop launches through the supported profiles from a clean checkout."
     },
     {
       "id": "DSH-003",

@@ -8,9 +8,11 @@ Codex is working on `docs/production-agent-guide` for [PR #1](https://github.com
 
 The [production compliance run](https://github.com/walladanger/deepseek-harness/actions/runs/47463117152) failed during Git checkout because the `CLAUDE.md` symlink contained Markdown as its Git target. Linux Git reproduced the failure and checked out the restored target `AGENTS.md` successfully. The fork directions at that target link to the [guide](MASTER-BUILD-GUIDE.md). The new instructions also exceeded the upstream word limit. The compact guide link and shorter vendoring paragraph fit the existing ceiling. The repository reference check permits the exact pinned `baseline` field in the JSON tracker.
 
-`node scripts/verify-fork-production.mjs` exited 0. `node --test scripts/verify-fork-production.test.mjs` passed 17 tests on Node 24.22.3. The cases cover the symlink target, tracker records, summary agreement, dependency checks, and acceptance evidence.
+`node scripts/verify-fork-production.mjs` exited 0 on native Windows and Ubuntu WSL. `node --test scripts/verify-fork-production.test.mjs` passed 17 tests on each system with Node 24.22.3. The cases cover the symlink target, tracker records, summary agreement, dependency checks, and acceptance evidence.
 
 `pnpm run doc-sync` passed 42 of 43 gates. The site test fixture could not create a file symlink on native Windows without elevated privileges. The revised fixture uses a directory junction and still asserts that an image which resolves outside the repository is rejected. Rerunning the reported documentation site test command passed all 166 tests in eight files.
+
+`pnpm run lint`, `pnpm run build:artifacts`, and `pnpm run build:check` each exited 0 on native Windows. The artifact run passed eight gates, including the Web and Desktop builds. Both Host and Client aggregate checks passed.
 
 ### DSH-001 source audit
 
@@ -37,4 +39,4 @@ pnpm run test packages/llm/llm-pi-ai/tests/discovery.spec.ts packages/llm/llm-pi
 
 Verified Git 2.55.0.windows.5, PowerShell 7.6.9, Node 24.22.3 and pnpm 11.28.5. `nvidia-smi --query-gpu=index,name,pci.bus_id,memory.total,driver_version --format=csv` found two RTX 3090s (24,576 MiB each) and one RTX 4070 (12,282 MiB) with driver 621.14. The production inference target is the two 3090s.
 
-`pnpm install --frozen-lockfile` initially encountered registry resets and timeouts. The successful retry added `--network-concurrency=4 --fetch-retries=1 --fetch-timeout=20000 --reporter=append-only`, exited 0, and installed the Git hooks. DSH-002 follows acceptance of DSH-001 and requires the Windows build and Web and Desktop launch evidence.
+`pnpm install --frozen-lockfile` initially encountered registry resets and timeouts. The successful retry added `--network-concurrency=4 --fetch-retries=1 --fetch-timeout=20000 --reporter=append-only`, exited 0, and installed the Git hooks. DSH-002 follows acceptance of DSH-001. Web and Desktop launch evidence is pending.
