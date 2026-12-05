@@ -1,0 +1,405 @@
+{
+  "schemaVersion": 1,
+  "baseline": "841f76d3c51966375ebed9b25512ebce4ac02079",
+  "tasks": [
+    {
+      "id": "DSH-001",
+      "title": "Architecture audit",
+      "dependencies": [],
+      "acceptance": "Map existing plugin seams and source paths; record present/partial/absent with tests and baseline SHA.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-002",
+      "title": "Windows baseline",
+      "dependencies": [
+        "DSH-001"
+      ],
+      "acceptance": "Clean checkout, pinned Node/pnpm, build, launch web and desktop through dsh profiles; capture commands and versions.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-003",
+      "title": "Provider contracts",
+      "dependencies": [
+        "DSH-001",
+        "DSH-002"
+      ],
+      "acceptance": "Define typed discovery, capability, streaming, cancellation and error interfaces; reuse existing LLM seams; mock malformed and interrupted streams.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-004",
+      "title": "LM Studio",
+      "dependencies": [
+        "DSH-003"
+      ],
+      "acceptance": "Probe server and models; real chat, streaming and tool round-trip; reproduce or disprove Jinja ordering failure with redacted trace.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-005",
+      "title": "Ollama",
+      "dependencies": [
+        "DSH-003"
+      ],
+      "acceptance": "Discover models, load/unload if supported, stream and cancel; confirm real tool round-trip.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-006",
+      "title": "NInfer-3090 evaluation",
+      "dependencies": [
+        "DSH-003"
+      ],
+      "acceptance": "Verify exact project identity, license, Windows support, API and maintenance; benchmark or record rejection with evidence.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-007",
+      "title": "GPU allocation",
+      "dependencies": [
+        "DSH-002",
+        "DSH-003"
+      ],
+      "acceptance": "Identify adapters by stable PCI identity; exclude 4070; enforce atomic exclusive reservations and VRAM headroom; test contention.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-008",
+      "title": "Model inventory",
+      "dependencies": [
+        "DSH-007"
+      ],
+      "acceptance": "Discover configured paths and runtime identifiers; record format, quantization, size, context and capabilities; no downloads without permission.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-009",
+      "title": "Concurrent workers",
+      "dependencies": [
+        "DSH-004",
+        "DSH-005",
+        "DSH-007",
+        "DSH-008"
+      ],
+      "acceptance": "Run two real independent 3090 workers simultaneously; verify per-card memory and overlapping responses; reject oversubscription.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-010",
+      "title": "Agent creation",
+      "dependencies": [
+        "DSH-003",
+        "DSH-009"
+      ],
+      "acceptance": "Reuse existing team/subagent/session services; configurable agent roles, model and permissions; no arbitrary logical-agent cap; bound execution.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-011",
+      "title": "Orchestrators",
+      "dependencies": [
+        "DSH-010"
+      ],
+      "acceptance": "Select local or cloud lead; typed delegation and routing; explicitly authorize cloud data transfer; test provider failure.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-012",
+      "title": "Persistent queue",
+      "dependencies": [
+        "DSH-010"
+      ],
+      "acceptance": "Durable task IDs, leases, retry limits, priorities, dependencies and idempotency; restart and competing claim tests.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-013",
+      "title": "Agent communication",
+      "dependencies": [
+        "DSH-011",
+        "DSH-012"
+      ],
+      "acceptance": "Structured messages, correlation IDs, task scope and provenance; bounded context and loop prevention.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-014",
+      "title": "Dual-GPU escalation",
+      "dependencies": [
+        "DSH-009",
+        "DSH-012",
+        "DSH-013",
+        "DSH-015"
+      ],
+      "acceptance": "Drain both workers, checkpoint, unload, verify free VRAM, load combined model, solve, unload, restore workers; inject failures at every transition.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-015",
+      "title": "Recovery",
+      "dependencies": [
+        "DSH-012"
+      ],
+      "acceptance": "Durable checkpoint, startup reconciliation, orphan cleanup for owned processes only, bounded retry and emergency stop; kill/restart tests.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-016",
+      "title": "MCP permissions",
+      "dependencies": [
+        "DSH-010"
+      ],
+      "acceptance": "Reuse MCP manager; default deny, per-agent allowlists, approval and audit; malicious tool output and unauthorized invocation tests.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-017",
+      "title": "Desktop control",
+      "dependencies": [
+        "DSH-016"
+      ],
+      "acceptance": "Use existing computer-use seam; authenticated loopback, scoped roots, explicit approvals for destructive actions, emergency stop; deny remote unauthorized requests.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-018",
+      "title": "GitHub workflows",
+      "dependencies": [
+        "DSH-012",
+        "DSH-016"
+      ],
+      "acceptance": "Scoped token, issue claims, worktrees, small PRs, CI evidence; no direct protected branch pushes; test duplicate issue and failed CI.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-019",
+      "title": "Codex review",
+      "dependencies": [
+        "DSH-018"
+      ],
+      "acceptance": "Request independent review where supported; record actual reviewer and review URL; unresolved material findings block merge.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-020",
+      "title": "Workspace UI",
+      "dependencies": [
+        "DSH-010",
+        "DSH-011"
+      ],
+      "acceptance": "Preserve existing slate/black layout and chat; modest widening, collapsible controls, accessible keyboard navigation; screenshot and regression tests.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-021",
+      "title": "Telemetry",
+      "dependencies": [
+        "DSH-007",
+        "DSH-020"
+      ],
+      "acceptance": "Per-GPU utilization, VRAM, power and temperature; per-agent state and throughput; bounded sampling and stale indicators.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-022",
+      "title": "Benchmarking",
+      "dependencies": [
+        "DSH-004",
+        "DSH-005",
+        "DSH-006",
+        "DSH-009"
+      ],
+      "acceptance": "Fixed model hash, quantization, prompt, context, seed, versions and GPU placement; warm/cold runs and repeat metrics; publish raw results.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-023",
+      "title": "Additional backends",
+      "dependencies": [
+        "DSH-003",
+        "DSH-022"
+      ],
+      "acceptance": "Evaluate llama.cpp, ExLlamaV3 and KoboldCpp individually; document verified support and adapter tests.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-024",
+      "title": "Windows release",
+      "dependencies": [
+        "DSH-015",
+        "DSH-017",
+        "DSH-020",
+        "DSH-022"
+      ],
+      "acceptance": "Use existing packaging/signing policy; test fresh install, upgrade, rollback limits, data preservation, checksum and uninstall.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    },
+    {
+      "id": "DSH-025",
+      "title": "Production acceptance",
+      "dependencies": [
+        "DSH-014",
+        "DSH-017",
+        "DSH-018",
+        "DSH-019",
+        "DSH-021",
+        "DSH-023",
+        "DSH-024"
+      ],
+      "acceptance": "Real dual-3090 end-to-end run with escalation, restart, permissions, PR review, UI and installer evidence; owner signoff.",
+      "status": "unverified",
+      "owner": null,
+      "evidence": [],
+      "tests": [],
+      "blockers": [],
+      "pr": null,
+      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+    }
+  ]
+}
