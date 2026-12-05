@@ -1,4 +1,5 @@
 <!-- 本 PR 正文按 .agents/skills/dsh-pr-description/SKILL.md 填写。 -->
+<!-- Fork production work follows .agents/production/MASTER-BUILD-GUIDE.md. Include the task ID, tracker and handover updates, risks and rollback, exact test commands and results, and independent review status in the sections below. -->
 
 ## Motivation
 
@@ -34,11 +35,3 @@
 | testing 验收测试 | 待填级别 | ?% | 待填说明 |
 | implementation 技术实现 | 待填级别 | ?% | 待填说明 |
 | review 评审处理 | n/a 暂不适用 | — | 尚无已处理的评审意见。 |
-
-## Fork production evidence
-
-- Task ID and tracker update:
-- Exact commands, exit status and evidence:
-- Independent review and unresolved findings:
-- Risks, rollback and approved exceptions:
-- Handover / next action:
