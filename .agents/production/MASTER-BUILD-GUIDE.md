@@ -1,10 +1,10 @@
 # Fork production build guide
 
-Status: proposed build requirements; not a claim of implementation. Baseline inspected: 841f76d3c51966375ebed9b25512ebce4ac02079. Follow the root AGENTS.md and applicable scoped rules. This fork-specific plan supplements, never replaces, upstream architecture, persistence, security and release policies.
+Follow the root AGENTS.md and applicable scoped rules. This guide specifies fork production requirements. The [tracker](tracker.json) pins the baseline audited for DSH-001 and records implementation evidence. Upstream architecture, persistence, security, and release policies apply.
 
 ## 1. First run for every agent
 
-1. Read root AGENTS.md, applicable subtree instructions, this guide, tracker.json and HANDOVER.md. Read upstream architecture, defensive patterns, testing and development guides before code changes.
+1. Read the [repository instructions](../../AGENTS.md), [Claude instructions](../../CLAUDE.md), [Copilot instructions](../../.github/copilot-instructions.md), and applicable scoped instructions. Read this guide, the [implementation tracker](IMPLEMENTATION-TRACKER.md) and its [JSON source](tracker.json), the [handover](HANDOVER.md), and the [decision log](DECISION-LOG.md). Read the upstream [architecture](../../docs/architecture.md), [development](../../docs/development.md), [testing](../../docs/testing.md), [defensive patterns](../../docs/defensive-patterns/README.md), [core guidelines](../../docs/core-guidelines/README.md), and [safety policy](../../SAFETY.md).
 2. Inspect git status, current branch, HEAD, open issues/PRs and local changes. Never discard another agent's work. Use an isolated task branch/worktree and claim a single task in the tracker through a reviewed change or issue; if another claim exists, coordinate rather than duplicate.
 3. Verify dependencies are accepted; inspect existing packages and tests. Map service definition, provider and consumer. Record file paths and actual behavior. Do not recreate existing team, jobs, MCP, session, computer-use or provider capabilities merely because a new feature name sounds different.
 4. Write a focused plan and acceptance cases. Reproduce defects with a failing test before fixing. Add negative tests for authorization, malformed responses and cancellation as appropriate. Implement the smallest complete capability using documented Cordis extension points, typed events and effect disposers; retain TypeScript strictness and ESM conventions.

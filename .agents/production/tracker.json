@@ -7,13 +7,18 @@
       "title": "Architecture audit",
       "dependencies": [],
       "acceptance": "Map existing plugin seams and source paths; record present/partial/absent with tests and baseline SHA.",
-      "status": "unverified",
-      "owner": null,
-      "evidence": [],
-      "tests": [],
+      "status": "review",
+      "owner": "Codex",
+      "evidence": [
+        "HANDOVER.md#dsh-001-source-audit maps baseline service definitions, providers, consumers, and existing test files.",
+        "The feature branch and fork default branch match the upstream default branch at the pinned baseline. PR #1 contains documentation and CI."
+      ],
+      "tests": [
+        "Focused Windows Vitest command in HANDOVER.md exited 0: 7 files passed, 204 tests passed, 1 POSIX symlink test skipped."
+      ],
       "blockers": [],
-      "pr": null,
-      "nextAction": "Audit existing implementation against acceptance criteria before coding."
+      "pr": "https://github.com/walladanger/deepseek-harness/pull/1",
+      "nextAction": "Obtain independent review of the baseline service map and focused test evidence."
     },
     {
       "id": "DSH-002",
@@ -193,7 +198,7 @@
         "DSH-011",
         "DSH-012"
       ],
-      "acceptance": "Structured messages, correlation IDs, task scope and provenance; bounded context and loop prevention.",
+      "acceptance": "Structured messages with correlation IDs, task scope, sender and recipient identities, and context references. Bound context and prevent loops.",
       "status": "unverified",
       "owner": null,
       "evidence": [],

@@ -2,6 +2,8 @@
 
 DeepSeek Harness is an all-plugin Cordis agent harness. Read [docs/architecture.md](docs/architecture.md) before changing `packages/`; follow [docs/AGENTS.md](docs/AGENTS.md) for documentation.
 
+Before production work, read the [fork guide](.agents/production/MASTER-BUILD-GUIDE.md).
+
 ## Pre-stable APIs and released Session data
 
 Public APIs are pre-stable; update every consumer. Follow [version/status](docs/session-format-status.md) and [type acknowledgements](docs/cookbook/reviewing-persistence-type-changes.md). [Adjacent migration](.agents/notes/implemented/architecture/2026-08-31-released-session-format-migrations.md) may add a version-named successor but never move, overwrite, or delete committed generations; predecessors imply neither fallback nor downgrade support. SQLite uses monotonic `SCHEMA_VERSION`.
@@ -190,8 +192,4 @@ Docs accompany every code change: update affected README and JSDoc contracts tog
 
 ## Vendoring policy
 
-`vendor/` packages are pinned source copies (manifest with upstream SHAs in [vendor/README.md](vendor/README.md)). Update via the sync procedure there; re-apply or retire the logged local modifications; rerun `pnpm run test && pnpm run build`.
-
-## Fork production work
-
-Before any fork production task, read [.agents/production/MASTER-BUILD-GUIDE.md](.agents/production/MASTER-BUILD-GUIDE.md), [.agents/production/tracker.json](.agents/production/tracker.json) and [.agents/production/HANDOVER.md](.agents/production/HANDOVER.md). Follow dependency order, preserve upstream policies, and update evidence and tracker in the same PR. Never claim unverified work is accepted.
+`vendor/` contains pinned source copies ([upstream SHAs](vendor/README.md)). Follow its sync procedure, reapply or retire logged local modifications, and rerun `pnpm run test && pnpm run build`.

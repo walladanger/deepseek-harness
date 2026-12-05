@@ -1,10 +1,10 @@
 # Implementation tracker
 
-Machine-readable source: [tracker.json](tracker.json). Update that file and this summary together in each task PR. All initial tasks are unverified; inspect before implementation.
+Update the machine-readable [tracker](tracker.json) and this summary together in each task PR.
 
 | ID | Task | Dependencies | Status |
 |---|---|---|---|
-| DSH-001 | Architecture audit | None | unverified |
+| DSH-001 | Architecture audit | None | review |
 | DSH-002 | Windows baseline | DSH-001 | unverified |
 | DSH-003 | Provider contracts | DSH-001, DSH-002 | unverified |
 | DSH-004 | LM Studio | DSH-003 | unverified |

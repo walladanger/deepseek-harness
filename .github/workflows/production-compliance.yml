@@ -11,5 +11,12 @@ jobs:
   production-tracker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
       - run: node scripts/verify-fork-production.mjs
+      - run: node --test scripts/verify-fork-production.test.mjs
