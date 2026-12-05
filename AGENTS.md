@@ -191,3 +191,7 @@ Docs accompany every code change: update affected README and JSDoc contracts tog
 ## Vendoring policy
 
 `vendor/` packages are pinned source copies (manifest with upstream SHAs in [vendor/README.md](vendor/README.md)). Update via the sync procedure there; re-apply or retire the logged local modifications; rerun `pnpm run test && pnpm run build`.
+
+## Fork production work
+
+Before any fork production task, read [.agents/production/MASTER-BUILD-GUIDE.md](.agents/production/MASTER-BUILD-GUIDE.md), [.agents/production/tracker.json](.agents/production/tracker.json) and [.agents/production/HANDOVER.md](.agents/production/HANDOVER.md). Follow dependency order, preserve upstream policies, and update evidence and tracker in the same PR. Never claim unverified work is accepted.
