@@ -1,0 +1,15 @@
+name: Production compliance
+on:
+  pull_request:
+  push:
+    branches:
+      - feature/native-local-models-agent-workspace
+      - docs/production-agent-guide
+permissions:
+  contents: read
+jobs:
+  production-tracker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node scripts/verify-fork-production.mjs
