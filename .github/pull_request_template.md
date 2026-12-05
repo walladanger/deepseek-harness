@@ -34,3 +34,11 @@
 | testing 验收测试 | 待填级别 | ?% | 待填说明 |
 | implementation 技术实现 | 待填级别 | ?% | 待填说明 |
 | review 评审处理 | n/a 暂不适用 | — | 尚无已处理的评审意见。 |
+
+## Fork production evidence
+
+- Task ID and tracker update:
+- Exact commands, exit status and evidence:
+- Independent review and unresolved findings:
+- Risks, rollback and approved exceptions:
+- Handover / next action:
