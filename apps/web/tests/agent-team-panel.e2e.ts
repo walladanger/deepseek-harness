@@ -922,6 +922,49 @@ describe('web e2e: agent teamwork panel', () => {
   })
 })
 
+it('shares the PC Operations task board across windows and keeps it live after one closes', async () => {
+  await withTeamReceiptPage(RECEIPT_LOCALES[0], async (page, scaffold) => {
+    const agent = scaffold.ctx.agents.list()[0]
+    if (agent === undefined) throw new Error('PC Operations fixture has no Agent')
+    const sessionId = agent.session.id
+    await scaffold.ctx.sessionController.rename({ sessionId, title: 'PC Operations' })
+    await scaffold.ctx.agentTeams.setEnabled(agent, true)
+    const task = await scaffold.ctx.agentTeams.createTask(agent, {
+      subject: 'Review system status', description: 'Review the read-only status summary',
+    })
+
+    const browser = page.context().browser()
+    if (browser === null) throw new Error('PC Operations fixture has no Browser')
+    const secondWindow = await newEnglishPage(browser)
+    const secondConsole = watchConsole(secondWindow)
+    await secondWindow.goto(scaffold.authenticatedUrl)
+    const sessionRow = secondWindow.locator(`[data-row-key="session:${sessionId}"]`)
+    await sessionRow.getByText('PC Operations', { exact: true }).waitFor()
+    await sessionRow.click()
+    await secondWindow.getByText('Ready.', { exact: true }).waitFor()
+
+    const board = await showSharedTasksSection(page)
+    const secondBoard = await showSharedTasksSection(secondWindow)
+    const taskRow = (section: Locator) => section.locator(`[data-team-task="${task.id}"]`)
+    const rows = [taskRow(board), taskRow(secondBoard)]
+    await Promise.all(rows.map(row => row.getByRole('button', { name: 'Pending Review system status' }).waitFor()))
+
+    const claimed = await scaffold.ctx.agentTeams.updateTask(agent, {
+      taskId: task.id, expectedRevision: task.revision, action: 'claim',
+    })
+    await Promise.all(rows.map(row => row.getByRole('button', { name: 'In progress Review system status' }).waitFor()))
+    expect(secondConsole.pageErrors).toEqual([])
+    expect(secondConsole.warnings).toEqual([])
+    await secondWindow.close()
+
+    await scaffold.ctx.agentTeams.updateTask(agent, {
+      taskId: task.id, expectedRevision: claimed.revision, action: 'complete',
+    })
+    await taskRow(board).getByRole('button', { name: 'Completed Review system status' }).waitFor()
+    await page.getByText('Ready.', { exact: true }).waitFor()
+  })
+})
+
 it.each(RECEIPT_LOCALES)('toggles teamwork in $language without command records or Chat changes after reload', async (locale) => {
   await withTeamReceiptPage(locale, async (page, scaffold, tripwire) => {
     const agent = scaffold.ctx.agents.list()[0]
