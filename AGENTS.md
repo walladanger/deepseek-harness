@@ -1,8 +1,8 @@
 # AGENTS.md
 
-DeepSeek Harness is an all-plugin Cordis agent harness. Read [docs/architecture.md](docs/architecture.md) before changing `packages/`; follow [docs/AGENTS.md](docs/AGENTS.md) for documentation.
+Start local server work with the [production plan](LOCAL-INFERENCE-PRODUCTION-PLAN.md). Read the [fork guide](.agents/production/MASTER-BUILD-GUIDE.md) for production work.
 
-Before production work, read the [fork guide](.agents/production/MASTER-BUILD-GUIDE.md).
+For package changes, read [architecture](docs/architecture.md). For documentation, follow [docs rules](docs/AGENTS.md).
 
 ## Pre-stable APIs and released Session data
 
