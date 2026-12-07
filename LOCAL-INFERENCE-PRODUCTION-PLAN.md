@@ -34,10 +34,10 @@ All three default to OpenAI Chat Completions, with model listing at `GET {baseUR
 
 Dependencies — None · DSH-001 and DSH-002 evidence
 
-- [ ] **Claimed**
+- [x] **Claimed**
 - [ ] **Complete**
 
-Claim record — Pending.
+Claim record — Codex, 2026-12-06 22:03 EST (UTC−05:00), `codex/li-01-baseline` in the isolated `.worktrees/li-01-baseline` checkout, based on [the production guide tip](https://github.com/walladanger/deepseek-harness/commit/c640d79974444ac316eae0fd2ef950430cc5d9ea). Coordinate through [draft PR #1](https://github.com/walladanger/deepseek-harness/pull/1) and the [claim branch](https://github.com/walladanger/deepseek-harness/tree/codex/li-01-baseline).
 
 Evidence record — Pending.
 
