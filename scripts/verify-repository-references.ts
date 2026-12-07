@@ -51,6 +51,8 @@ export function findRepositoryReferences(
     if (organizationUrl.test(canonicalReferenceText(line).replace(kitRepositoryUrl, ''))) {
       references.push({ file, line: index + 1, kind: 'organization-url' })
     }
+    // The fork tracker pins the exact revision its architecture audit describes.
+    if (file === '.agents/production/tracker.json' && /^  "baseline": "[0-9a-f]{40}",\r?$/.test(line)) continue
     if ([...line.matchAll(commitCandidate)].some(match => commits.has(match[0].toLowerCase()))) {
       references.push({ file, line: index + 1, kind: 'commit-hash' })
     }
