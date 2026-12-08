@@ -1,6 +1,8 @@
 # AGENTS.md
 
-DeepSeek Harness is an all-plugin Cordis agent harness. Read [docs/architecture.md](docs/architecture.md) before changing `packages/`; follow [docs/AGENTS.md](docs/AGENTS.md) for documentation.
+Start local server work with the [production plan](LOCAL-INFERENCE-PRODUCTION-PLAN.md). Read the [fork guide](.agents/production/MASTER-BUILD-GUIDE.md) for production work.
+
+For package changes, read [architecture](docs/architecture.md). For documentation, follow [docs rules](docs/AGENTS.md).
 
 ## Pre-stable APIs and released Session data
 
@@ -190,4 +192,4 @@ Docs accompany every code change: update affected README and JSDoc contracts tog
 
 ## Vendoring policy
 
-`vendor/` packages are pinned source copies (manifest with upstream SHAs in [vendor/README.md](vendor/README.md)). Update via the sync procedure there; re-apply or retire the logged local modifications; rerun `pnpm run test && pnpm run build`.
+`vendor/` contains pinned source copies ([upstream SHAs](vendor/README.md)). Follow its sync procedure, reapply or retire logged local modifications, and rerun `pnpm run test && pnpm run build`.
