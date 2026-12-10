@@ -65,6 +65,14 @@ export interface LlmFailure {
   readonly offloadImages?: number
 }
 
+/** Machine-readable reason retained when a Remote model-listing request fails. */
+export interface LlmDiscoveryFailure {
+  /** Stable LLM failure code; callers should route on this instead of the diagnostic message. */
+  readonly code: string
+  /** HTTP status returned by the endpoint, when available. */
+  readonly status?: number
+}
+
 /** Plain text visible to the end user. */
 export interface TextBlock {
   type: 'text'
@@ -329,6 +337,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'llm/model-discovery-rejected': {
       readonly settingsNs: string
       readonly baseURL?: string
+      readonly discoveryFailure?: LlmDiscoveryFailure
     }
   }
 }

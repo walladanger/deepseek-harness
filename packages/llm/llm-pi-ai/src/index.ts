@@ -110,6 +110,7 @@ export type {
   PiAiModality,
   PiAiModelOverride,
   PiAiModelProfile,
+  PiAiLocalPreset,
   PiAiProviderProfile,
   PiAiReasoningEfforts,
   PiAiThinkingFormat,
@@ -239,7 +240,19 @@ export function apply(ctx: Context, config: Config): void {
     if (laid?.own !== dict || laid.rows !== rows) laid = { own: dict, rows, routes: routesInEffect(dict, rows) }
     return laid.routes
   }
-  const profiles = (): ReadonlyMap<string, ResolvedPiAiProviderProfile> => routes().profiles
+  const storedProfiles = (): ReadonlyMap<string, ResolvedPiAiProviderProfile> => routes().profiles
+  let enabledSnapshot: {
+    readonly source: ReadonlyMap<string, ResolvedPiAiProviderProfile>
+    readonly profiles: ReadonlyMap<string, ResolvedPiAiProviderProfile>
+  } | undefined
+  /** The requestable view excludes routes explicitly turned off in Models settings. */
+  const profiles = (): ReadonlyMap<string, ResolvedPiAiProviderProfile> => {
+    const source = storedProfiles()
+    if (enabledSnapshot?.source === source) return enabledSnapshot.profiles
+    const requestable = new Map([...source].filter(([, profile]) => profile.enabled))
+    enabledSnapshot = { source, profiles: requestable }
+    return requestable
+  }
   ctx.on('internal/config', (fiber, next) => {
     const raw: unknown = next()
     if (fiber !== ctx.fiber) return raw
@@ -251,6 +264,8 @@ export function apply(ctx: Context, config: Config): void {
     return raw
   })
 
+  /** pi-ai requires a key even when a local server accepts anonymous requests. */
+  const localPresetApiKey = 'local'
   const resolveApiKey = async (
     provider: string,
     profile: ResolvedPiAiProviderProfile,
@@ -261,7 +276,7 @@ export function apply(ctx: Context, config: Config): void {
     // handing pi-ai `undefined` would let it pick up an unrelated ambient key
     // (OPENAI_API_KEY and friends), billing another tenant for a request the
     // deployment meant to authenticate differently.
-    if (ref === undefined) return undefined
+    if (ref === undefined) return profile.localPreset === undefined ? undefined : localPresetApiKey
     const credentials = ctx.get('credentials')
     const hit = credentials !== undefined
       ? (await credentials.resolve(ref))?.value
@@ -327,7 +342,7 @@ export function apply(ctx: Context, config: Config): void {
   let directory: DirectoryRegistrationHandle | undefined
   let directoryFacts: unknown
   const ensureDirectory = (): void => {
-    const entries = directoryEntries(profiles(), routes().rows, settingsNs)
+    const entries = directoryEntries(storedProfiles(), routes().rows, settingsNs)
     if (deepEqualJson(entries, directoryFacts)) return
     // Atomic replace, never dispose-then-register: a route another adapter
     // family already declares (a profile keyed `deepseek-official`) would
@@ -347,9 +362,10 @@ export function apply(ctx: Context, config: Config): void {
     provider: string | undefined,
   ): StoredModelDiscoveryProfile | undefined => {
     if (provider === undefined) return undefined
-    const profile = profiles().get(provider)
+    const profile = storedProfiles().get(provider)
     if (profile === undefined) return undefined
     return {
+      baseURL: profile.baseURL,
       headers: profile.headers,
       resolveApiKey: () => resolveApiKey(provider, profile),
     }

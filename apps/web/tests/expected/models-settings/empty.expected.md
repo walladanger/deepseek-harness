@@ -1,23 +1,32 @@
-- dialog "设置":
-  - text: 设置
+- dialog "Settings":
+  - text: Settings
   - navigation:
-    - button "通用设置"
-    - button "模型"
-    - button "插件管理"
-    - button "Agent 预设"
-    - button "远程连接"
-  - button "打开配置文件"
-  - button "关闭"
-  - heading "模型" [level=2]
-  - paragraph: 填入各提供商的 API 密钥即可使用其模型。
-  - list
-  - tablist "添加方式":
-    - tab "第三方模型提供商" [selected]
-    - tab "自定义模型 API"
-  - paragraph: 从内置目录中选择 OpenAI、Anthropic、Kimi 等提供商，填入其 API 密钥即可使用。
-  - tabpanel "第三方模型提供商":
-    - text: 提供商
-    - combobox "提供商":
+    - button "General"
+    - button "Models"
+    - button "Plugins"
+    - button "Agent presets"
+    - button "Remote connection"
+  - button "Open configuration file"
+  - button "Close"
+  - heading "Models" [level=2]
+  - paragraph: Enter your API keys to use models from the following providers.
+  - list:
+    - listitem:
+      - text: Ollama Route off Server not checked
+      - button "Set up Ollama"
+    - listitem:
+      - text: LM Studio Route off Server not checked
+      - button "Set up LM Studio"
+    - listitem:
+      - text: llama.cpp Route off Server not checked
+      - button "Set up llama.cpp"
+  - tablist "How to add":
+    - tab "Third-party model provider" [selected]
+    - tab "Custom model API"
+  - paragraph: Pick OpenAI, Anthropic, Kimi, or another provider from the built-in catalog and enter its API key.
+  - tabpanel "Third-party model provider":
+    - text: Provider
+    - combobox "Provider":
       - option "amazon-bedrock"
       - option "ant-ling"
       - option "anthropic"
@@ -59,17 +68,17 @@
       - option "xiaomi-token-plan-sgp"
       - option "zai"
       - option "zai-coding-cn"
-    - text: API 密钥
-    - button "认证说明": "?"
-    - textbox "API 密钥":
-      - /placeholder: 留空使用环境认证（MINIMAX_CN_API_KEY）
-    - paragraph: 未检测到环境变量。请填写 API 密钥，或设置环境变量 MINIMAX_CN_API_KEY。
-    - region "模型":
-      - button "模型" [expanded]
-      - button "获取可用模型"
-      - paragraph: 正在使用内置目录的全部模型；挑选或添加模型后，只提供列表中的模型
-      - button "添加模型"
-    - region "高级设置":
-      - button "高级设置"
-    - button "取消"
-    - button "保存"
+    - text: API key
+    - button "Authentication details": "?"
+    - textbox "API key":
+      - /placeholder: Leave blank to use env as auth (MINIMAX_CN_API_KEY)
+    - paragraph: Env var not detected. Enter an API key, or configure MINIMAX_CN_API_KEY in your env.
+    - region "Models":
+      - button "Models" [expanded]
+      - button "Fetch available models"
+      - paragraph: Using every model in the built-in catalog. After you pick or add models, only the listed ones are offered.
+      - button "Add model"
+    - region "Advanced settings":
+      - button "Advanced settings"
+    - button "Cancel"
+    - button "Apply"

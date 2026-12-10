@@ -35,32 +35,32 @@ All three default to OpenAI Chat Completions, with model listing at `GET {baseUR
 Dependencies — None · DSH-001 and DSH-002 evidence
 
 - [x] **Claimed**
-- [ ] **Complete**
+- [x] **Complete**
 
-Claim record — Codex, 2026-12-06 22:03 EST (UTC−05:00), `codex/li-01-baseline` in the isolated `.worktrees/li-01-baseline` checkout, based on [the production guide tip](https://github.com/walladanger/deepseek-harness/commit/c640d79974444ac316eae0fd2ef950430cc5d9ea). Coordinate through [draft PR #1](https://github.com/walladanger/deepseek-harness/pull/1) and the [claim branch](https://github.com/walladanger/deepseek-harness/tree/codex/li-01-baseline).
+Claim record — Codex, 2026-12-06 22:03 EST (UTC−05:00), `codex/li-01-baseline` in the isolated `.worktrees/li-01-baseline` checkout, based on [the baseline pinned in the production tracker](.agents/production/tracker.json). Coordinate through [draft PR #1](https://github.com/walladanger/deepseek-harness/pull/1) and the [claim branch](https://github.com/walladanger/deepseek-harness/tree/codex/li-01-baseline).
 
-Evidence record — Pending.
+Evidence record — [Windows baseline audit and follow-up verification](.agents/production/HANDOVER.md#2026-12-09--li-01-follow-up-verification).
 
-Handoff record — Pending.
+Handoff record — LI-01 is complete on `codex/li-01-baseline` and targets `feature/native-local-models-agent-workspace` through the fork review sequence. LI-02 through LI-08 await DSH-003 acceptance; the live tracker still has DSH-002 and DSH-003 unverified. See the [production handover](.agents/production/HANDOVER.md#2026-12-09--li-01-follow-up-verification) for the exact endpoint, test, and documentation-check evidence.
 
 Record current HEAD, tracked development base, worktree cleanliness, installed Node/pnpm versions, and available profile launch commands. Inspect the provider-contracts and Control Center branches before choosing the base. The Control Center has a separate worktree and shares the production tracker. Read scoped client and LLM instructions, architecture, defensive patterns, testing policy, and persistence policy.
 
-- [ ] Record the base and intended integration target. Identify overlapping claims and where the local-server work will land.
-- [ ] Trace the Models client through Remote discovery, pi-ai model discovery, settings and credential storage, route resolution, and the composer picker. Identify test owners for each.
-- [ ] Record actual runtime installations, ports and available test models. Treat missing access as a qualification blocker only for the affected runtime.
+- [x] Record the base and intended integration target. Identify overlapping claims and where the local-server work will land.
+- [x] Trace the Models client through Remote discovery, pi-ai model discovery, settings and credential storage, route resolution, and the composer picker. Identify test owners for each.
+- [x] Record actual runtime installations, ports and available test models. Treat missing access as a qualification blocker only for the affected runtime.
 
 ### LI-02 · Define preset identity and settings behavior
 
 Dependencies — LI-01 · DSH-003
 
-- [ ] **Claimed**
+- [x] **Claimed**
 - [ ] **Complete**
 
-Claim record — Pending.
+Claim record — Codex, 2026-12-09 13:52 EST (UTC−05:00), `codex/li-01-baseline` in `.worktrees/li-01-baseline`, based on [the pinned tracker baseline](.agents/production/tracker.json); coordination comment [#7562228975](https://github.com/walladanger/deepseek-harness/pull/1#issuecomment-7562228975).
 
-Evidence record — Pending.
+Evidence record — Partial: the English Models Web flow passed 18/18 cases; the first-run and custom-provider lifecycle acceptance listed below remains open. See the [verification handover](.agents/production/HANDOVER.md#2026-12-09--local-inference-verification-update).
 
-Handoff record — Pending.
+Handoff record — The preset and settings implementation is present. Keep LI-02 incomplete until first-run no-write behavior, legacy provider adoption, the stored-field review, and DSH-003 acceptance are recorded.
 
 Define factory preset metadata in one owner. Keep the effective route separate from the editable draft, and mark managed routes with a stable identity so future display-name, base URL and protocol edits cannot break the association. Use custom route IDs that cannot accidentally return the pi-ai bundled catalog. Inspect existing profile and row settings before selecting stored fields.
 
@@ -73,14 +73,14 @@ Define factory preset metadata in one owner. Keep the effective route separate f
 
 Dependencies — LI-02 · DSH-003
 
-- [ ] **Claimed**
+- [x] **Claimed**
 - [ ] **Complete**
 
-Claim record — Pending.
+Claim record — Codex, 2026-12-09 14:18 EST (UTC−05:00), `codex/li-01-baseline` in `.worktrees/li-01-baseline`, based on [the pinned tracker baseline](.agents/production/tracker.json); coordination comment [#7562916924](https://github.com/walladanger/deepseek-harness/pull/1#issuecomment-7562916924).
 
-Evidence record — Pending.
+Evidence record — Partial: the route implementation typechecked and passed the aggregate build checks, and the English Models Web suite passed 18/18. The focused package suite did not return a result. See the [verification handover](.agents/production/HANDOVER.md#2026-12-09--local-inference-verification-update).
 
-Handoff record — Pending.
+Handoff record — Keep LI-03 incomplete until Off rejection before HTTP, in-flight stream behavior, session and subagent callers, re-enable identity, and DSH-003 acceptance pass.
 
 Extend pi-ai settings resolution and the existing provider listing flow. Track configured-but-off routes for settings while excluding them from inference availability. Enforce availability at the Host request path, including sessions, subagents and other callers that already hold the provider/model ID.
 
@@ -93,14 +93,14 @@ Extend pi-ai settings resolution and the existing provider listing flow. Track c
 
 Dependencies — LI-02 · DSH-003
 
-- [ ] **Claimed**
+- [x] **Claimed**
 - [ ] **Complete**
 
-Claim record — Pending.
+Claim record — Codex, 2026-12-09 14:18 EST (UTC−05:00), `codex/li-01-baseline` in `.worktrees/li-01-baseline`, based on [the pinned tracker baseline](.agents/production/tracker.json); coordination comment [#7562920666](https://github.com/walladanger/deepseek-harness/pull/1#issuecomment-7562920666).
 
-Evidence record — Pending.
+Evidence record — Partial: the current Windows listing probes and Web Search flow are recorded in the [verification handover](.agents/production/HANDOVER.md#2026-12-09--local-inference-verification-update). Focused Host discovery tests remain without a final result.
 
-Handoff record — Pending.
+Handoff record — Keep LI-04 incomplete until bounded response handling, timeout and cancellation, stale-response rejection, redirect rejection, and unsupported-response cases pass, and DSH-003 is accepted.
 
 Reuse the existing llm discovery Remote and pi-ai parser. Make the Host the authority for probe results and URL handling. Preserve the existing generic custom-provider behavior unless a shared change has compatible evidence.
 
@@ -114,14 +114,14 @@ Reuse the existing llm discovery Remote and pi-ai parser. Make the Host the auth
 
 Dependencies — LI-02, LI-03, LI-04 · DSH-003
 
-- [ ] **Claimed**
+- [x] **Claimed**
 - [ ] **Complete**
 
-Claim record — Pending.
+Claim record — Codex, 2026-12-09 14:47 EST (UTC−05:00), `codex/li-01-baseline` in `.worktrees/li-01-baseline`, based on [the pinned tracker baseline](.agents/production/tracker.json); coordination comment [#7563675394](https://github.com/walladanger/deepseek-harness/pull/1#issuecomment-7563675394).
 
-Evidence record — Pending.
+Evidence record — Partial: a keyless Ollama request completed in the isolated Web app; the new adapter test and credential failure cases remain unverified. See the [verification handover](.agents/production/HANDOVER.md#2026-12-09--local-inference-verification-update).
 
-Handoff record — Pending.
+Handoff record — Keep LI-05 incomplete until bearer-key behavior, stale revisions, partial credential/settings failure, retry, origin-scoped authorization, and DSH-003 acceptance pass.
 
 Reuse the settings revision API and write-only credential store. Resolve effective credentials on the Host by route. Keep the OpenAI adapter’s placeholder inside the local-compatible adapter configuration for keyless loopback; never use a configured cloud key as the placeholder.
 
@@ -134,14 +134,14 @@ Reuse the settings revision API and write-only credential store. Resolve effecti
 
 Dependencies — LI-04, LI-05 · DSH-003
 
-- [ ] **Claimed**
+- [x] **Claimed**
 - [ ] **Complete**
 
-Claim record — Pending.
+Claim record — Codex, 2026-12-09 14:47 EST (UTC−05:00), `codex/li-01-baseline` in `.worktrees/li-01-baseline`, based on [the pinned tracker baseline](.agents/production/tracker.json); coordination comment [#7563682221](https://github.com/walladanger/deepseek-harness/pull/1#issuecomment-7563682221).
 
-Evidence record — Pending.
+Evidence record — Partial: the English model-picker Web suite passed 18/18 and an explicitly selected Ollama model completed a local request. See the [verification handover](.agents/production/HANDOVER.md#2026-12-09--local-inference-verification-update).
 
-Handoff record — Pending.
+Handoff record — Keep LI-06 incomplete until model capability metadata, cloud-backed model handling, context limits, manual IDs, and tool badges are qualified for supported runtimes, and DSH-003 is accepted.
 
 Reuse the model picker and model-options editor. Preserve IDs verbatim, including slashes and tags. Keep identity, list availability and observed generation separate.
 
@@ -154,14 +154,14 @@ Reuse the model picker and model-options editor. Preserve IDs verbatim, includin
 
 Dependencies — LI-03, LI-05, LI-06 · DSH-003
 
-- [ ] **Claimed**
+- [x] **Claimed**
 - [ ] **Complete**
 
-Claim record — Pending.
+Claim record — Codex, 2026-12-09 14:47 EST (UTC−05:00), `codex/li-01-baseline` in `.worktrees/li-01-baseline`, based on [the pinned tracker baseline](.agents/production/tracker.json); coordination comment [#7563682666](https://github.com/walladanger/deepseek-harness/pull/1#issuecomment-7563682666).
 
-Evidence record — Pending.
+Evidence record — Partial: the Models page rendered in English with the regular app's dark/System appearance, and its Web suite passed 18/18. No theme CSS changed. See the [verification handover](.agents/production/HANDOVER.md#2026-12-09--local-inference-verification-update).
 
-Handoff record — Pending.
+Handoff record — Keep LI-07 incomplete until Desktop, keyboard and accessibility review, narrow and light-theme checks, visible status cases, a GUI review recording, and DSH-003 acceptance pass.
 
 Extend the existing Models section and custom editor with three compact preset rows. Reuse the locale dictionaries, settings typography, toggle, feedback, input and model-selection patterns. Keep connection state visible by text as well as color.
 
@@ -174,14 +174,14 @@ Extend the existing Models section and custom editor with three compact preset r
 
 Dependencies — LI-03 through LI-07 · DSH-003
 
-- [ ] **Claimed**
+- [x] **Claimed**
 - [ ] **Complete**
 
-Claim record — Pending.
+Claim record — Codex, 2026-12-09 14:47 EST (UTC−05:00), `codex/li-01-baseline` in `.worktrees/li-01-baseline`, based on [the pinned tracker baseline](.agents/production/tracker.json); coordination comment [#7563683052](https://github.com/walladanger/deepseek-harness/pull/1#issuecomment-7563683052).
 
-Evidence record — Pending.
+Evidence record — Partial: the English Models Web suite passed 18/18, `build:check` passed both gates, and translation pairing checked 1,496 documentation pairs. The focused package Vitest command remained silent and `doc-sync` has not completed. See the [verification handover](.agents/production/HANDOVER.md#2026-12-09--local-inference-verification-update).
 
-Handoff record — Pending.
+Handoff record — Keep LI-08 incomplete until the focused package suite, final `doc-sync`, the keyless recorded-session replay, remaining lifecycle/error cases, and DSH-003 acceptance pass.
 
 Extend focused pi-ai discovery and protocol specs, Models component specs, and an owner-local profile/Web flow. Follow snapshot ownership rules for recorded sessions.
 

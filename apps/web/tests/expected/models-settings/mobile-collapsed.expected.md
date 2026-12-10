@@ -1,44 +1,54 @@
-- dialog "设置":
-  - text: 设置
+- dialog "Settings":
+  - text: Settings
   - navigation:
-    - button "通用设置"
-    - button "模型"
-    - button "插件管理"
-    - button "Agent 预设"
-    - button "远程连接"
-  - button "打开配置文件"
-  - button "关闭"
-  - heading "模型" [level=2]
-  - paragraph: 填入各提供商的 API 密钥即可使用其模型。
+    - button "General"
+    - button "Models"
+    - button "Plugins"
+    - button "Agent presets"
+    - button "Remote connection"
+  - button "Open configuration file"
+  - button "Close"
+  - heading "Models" [level=2]
+  - paragraph: Enter your API keys to use models from the following providers.
   - list:
     - listitem:
-      - text: minimax-cn
-      - img "API 密钥已配置"
-      - button "编辑 minimax-cn": 编辑
-      - button "删除 minimax-cn": 删除
+      - text: Ollama Route off Server not checked
+      - button "Set up Ollama"
     - listitem:
-      - text: Acme 网关 acme-gateway 自定义
-      - button "删除 Acme 网关 (acme-gateway)": 删除
-      - text: API 密钥
-      - textbox "API 密钥":
-        - /placeholder: 输入 API 密钥
-      - region "模型":
-        - button "模型" [expanded]
-        - text: 已自定义
-        - button "恢复默认"
-        - button "获取可用模型"
+      - text: LM Studio Route off Server not checked
+      - button "Set up LM Studio"
+    - listitem:
+      - text: llama.cpp Route off Server not checked
+      - button "Set up llama.cpp"
+    - listitem:
+      - text: minimax-cn
+      - img "API key configured"
+      - button "Edit minimax-cn": Edit
+      - button "Delete minimax-cn": Delete
+    - listitem:
+      - text: Acme Gateway acme-gateway Custom
+      - button "Delete Acme Gateway (acme-gateway)": Delete
+      - text: API key
+      - textbox "API key":
+        - /placeholder: Enter your API key
+      - region "Models":
+        - button "Models" [expanded]
+        - text: Customized
+        - button "Restore defaults"
+        - button "Fetch available models"
         - text: order-second
-        - button "模型选项 1"
-        - button "删除模型 1"
+        - button "Model options 1"
+        - button "Delete model 1"
         - text: order-third
-        - button "模型选项 2"
-        - button "删除模型 2"
+        - button "Model options 2"
+        - button "Delete model 2"
         - text: acme-large
-        - button "模型选项 3"
-        - button "删除模型 3"
-        - button "添加模型"
-      - region "高级设置":
-        - button "高级设置"
-      - button "取消"
-      - button "保存"
-  - button "添加模型提供商"
+        - button "Model options 3"
+        - button "Delete model 3"
+        - button "Add model"
+      - region "Advanced settings":
+        - button "Advanced settings"
+      - button "Cancel"
+      - button "Apply"
+  - button "Add model provider"
+  - button "Add Local AI Launcher"

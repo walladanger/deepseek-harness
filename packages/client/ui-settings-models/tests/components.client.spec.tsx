@@ -84,6 +84,8 @@ function capacityInputs(label: string): HTMLInputElement[] {
 /** Form of one pi-ai route's profile: a dict entry of the adapter row, and the whole form of a provider row. */
 const PiAiProfile = Schema.object({
   apiKeyEnv: Schema.string().role('credential-ref'),
+  enabled: Schema.boolean().default(true),
+  localPreset: Schema.union(['ollama', 'lm-studio', 'llama-cpp', 'local-ai-launcher']),
   api: Schema.union(['openai-completions', 'openai-responses', 'anthropic-messages']),
   baseURL: Schema.string(),
   reasoning: Schema.union(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']),
@@ -808,7 +810,8 @@ describe('ModelsSection', () => {
     }))
     await mountFace(scripted)
 
-    const card = screen.getByRole('listitem')
+    const card = screen.getByLabelText(en.keyInput).closest('li')
+    if (card === null) throw new Error('the first-run editor has no list card')
     expect(within(card).getByRole('alert').textContent).toBe(failure)
     expect(within(card).getByLabelText(en.keyInput)).toBeTruthy()
     expect(within(card).queryByRole('button', { name: deepSeekCopy(en.editProvider) })).toBeNull()

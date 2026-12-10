@@ -80,6 +80,15 @@ type Requirement = 'route' | 'baseURL' | 'models' | 'key'
 
 /** Props of {@link CustomProviderCard}. */
 export interface CustomProviderCardProps {
+  /** Optional initial profile for a named preset; connect still requires explicit model selection. */
+  preset?: {
+    route: string
+    displayName: string
+    baseURL: string
+    api: string
+    localPreset: string
+    alternateBaseURL?: string
+  }
   /** Route ids already declared, so the card refuses to shadow one. */
   taken: readonly string[]
   /** Wire protocols the adapter can serve, in the order it reports them. */
@@ -116,10 +125,10 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
   const { taken, protocols, reasoningLevels, operations, t, onBusyChange } = props
   // The write is checked against the revision on which this draft was opened.
   const [openedAt] = useState(() => props.revision)
-  const [route, setRoute] = useState('')
-  const [displayName, setDisplayName] = useState('')
-  const [baseURL, setBaseURL] = useState('')
-  const [protocol, setProtocol] = useState(protocols[0] ?? '')
+  const [route, setRoute] = useState(() => props.preset?.route ?? '')
+  const [displayName, setDisplayName] = useState(() => props.preset?.displayName ?? '')
+  const [baseURL, setBaseURL] = useState(() => props.preset?.baseURL ?? '')
+  const [protocol, setProtocol] = useState(() => props.preset?.api ?? protocols[0] ?? '')
   const [keyDraft, setKeyDraft] = useState('')
   const [models, setModels] = useState<readonly ModelDraft[]>([])
   const [busy, setBusy] = useState(false)
@@ -132,6 +141,7 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
    * the credential alone.
    */
   const [committed, setCommitted] = useState(false)
+  const [committedRevision, setCommittedRevision] = useState(openedAt)
   /** Refused creates so far, and the requirements the last one found unmet. */
   const [refused, setRefused] = useState<{ attempt: number; unmet: ReadonlySet<Requirement> }>({ attempt: 0, unmet: new Set() })
   const card = useInvalidFocus(refused.attempt)
@@ -173,8 +183,11 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
   const createOnce = async (): Promise<string | undefined> => {
     const keyRef = deriveKeyRef(route)
     const storesKey = keyValue.length > 0
+    let expectedRevision = committedRevision
     if (!committed) {
       const profile = {
+        enabled: props.preset === undefined,
+        ...props.preset === undefined ? {} : { localPreset: props.preset.localPreset },
         ...displayName.length === 0 ? {} : { displayName },
         // The profile names the conventional reference only when this card is
         // about to store a key, matching the editor: a route declared with the
@@ -196,6 +209,8 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
       if (written.kind !== 'written') {
         return written.kind === 'conflict' ? t('conflict') : written.message
       }
+      expectedRevision = written.view.revision
+      setCommittedRevision(expectedRevision)
       // The provider now exists. A retry after the key write below fails must
       // not re-run this mutate: the revision it holds is the one this write
       // just superseded, so the Host would answer `settings-conflict` and the
@@ -207,6 +222,15 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
       // The profile landed; saying the key did not is the only honest report,
       // and the retry above now goes straight back to this write.
       if (stored !== undefined) return stored
+    }
+    if (props.preset !== undefined) {
+      const enabled = await operations.writeSettings(
+        NS,
+        [{ op: 'set', path: ['providers', route, 'enabled'], value: true }],
+        expectedRevision,
+      )
+      if (enabled.kind !== 'written') return enabled.kind === 'conflict' ? t('conflict') : enabled.message
+      setCommittedRevision(enabled.view.revision)
     }
     return undefined
   }
@@ -291,6 +315,18 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
           {baseUrlInvalid ? <p className={styles['error']}>{t('customBaseUrlInvalid')}</p> : null}
           {/* An address of spaces alone is already reported as no valid URL. */}
           {reported('baseURL') && !baseUrlInvalid ? <p className={styles['error']}>{t('customNeedsBaseUrl')}</p> : null}
+          {props.preset?.alternateBaseURL === undefined
+            ? null
+            : (
+              <button
+                type="button"
+                className={styles['textAction']}
+                disabled={profileDisabled}
+                onClick={() => { setBaseURL(props.preset?.alternateBaseURL ?? '') }}
+              >
+                {t('llamaCppLegacyEndpoint')}
+              </button>
+            )}
         </div>
       </div>
       <div className={styles['field']}>
@@ -328,6 +364,7 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
           api: protocol,
           ...keyValue.length === 0 ? {} : { apiKey: keyValue },
         }}
+        {...props.preset === undefined ? {} : { showReachability: true, probeActionLabelKey: 'localSearch' as const }}
         probeBlocked={baseUrlInvalid
           ? 'customBaseUrlInvalid'
           : keyFailure === 'keyBlank' ? 'keyBlankNew' : keyFailure}
@@ -341,8 +378,8 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
         busy={busy}
         sticky
         submitDisabled={disabled}
-        submitLabelKey="create"
-        submitBusyLabelKey="creating"
+        submitLabelKey={props.preset === undefined ? 'create' : 'connect'}
+        submitBusyLabelKey={props.preset === undefined ? 'creating' : 'connecting'}
         onCancel={() => { props.onClose(committed) }}
         onSubmit={() => {
           if (ready) void create()

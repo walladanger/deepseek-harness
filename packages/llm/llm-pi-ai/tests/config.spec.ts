@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assertServiceable, Config, resolveProfiles, type Options } from '../src/config.ts'
+import { assertServiceable, Config, resolveProfiles, type Options, type PiAiProviderProfile } from '../src/config.ts'
 
 /** Validate one hand-declared route, with the caller's fields layered onto it. */
 const routeWith = (profile: Record<string, unknown>): (() => unknown) =>
@@ -54,6 +54,45 @@ describe('reasoning schema boundary', () => {
         supportsThinkingTokenBudget: true,
       },
     })).not.toThrow()
+  })
+})
+
+describe('Local Inference route state', () => {
+  it('keeps existing profiles enabled and preserves an explicit preset Off state', () => {
+    const existing = resolveProfiles({
+      'old-route': {
+        api: 'openai-completions',
+        baseURL: 'https://old.test',
+        models: [{ id: 'legacy-model' }],
+      },
+    }).get('old-route')
+    expect(existing?.enabled).toBe(true)
+
+    const disabled = resolveProfiles({
+      'ollama-local': {
+        enabled: false,
+        localPreset: 'ollama',
+        api: 'openai-completions',
+        baseURL: 'http://127.0.0.1:11434/v1',
+        models: [{ id: 'qwen' }],
+      },
+    }).get('ollama-local')
+    expect(disabled).toMatchObject({ enabled: false, localPreset: 'ollama' })
+  })
+
+  it('rejects an unknown Local Inference preset identity', async () => {
+    const result = await Config['~standard'].validate({
+      providers: { route: { localPreset: 'unknown-local-server' } },
+    })
+    expect(result).toMatchObject({ issues: [{ message: expect.stringMatching(/expected/) }] })
+  })
+
+  it('allows turning off an unchanged stored profile with a catalog diagnostic', () => {
+    const fields: PiAiProviderProfile = { modelOverrides: { 'not-in-catalog': { name: 'Alias' } } }
+    const enabled = { openrouter: fields }
+    const disabled = { openrouter: { ...fields, enabled: false } }
+    expect(() => { assertServiceable({ providers: disabled }, { providers: enabled }) }).not.toThrow()
+    expect(() => { assertServiceable({ providers: enabled }, { providers: disabled }) }).toThrow(/does not describe/)
   })
 })
 

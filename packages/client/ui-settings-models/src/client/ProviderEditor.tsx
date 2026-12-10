@@ -100,6 +100,8 @@ export interface ProviderEditorProps {
   t: (key: keyof typeof en) => string
   /** Disable writes (read-only settings provider). */
   readOnly: boolean
+  /** Whether the saved local inference route can serve new model requests. */
+  routeEnabled?: boolean
   /** Render only the credential field and actions, without provider settings. */
   credentialOnly?: boolean
   /** Require a newly entered credential before this editor can submit. */
@@ -313,6 +315,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
   const keyRequirementQuiet = protocolKeyMissing && !refused.keyMissing
   // An edited-but-unsaved endpoint, and a key typed but not yet stored.
   const probeBaseURL = stringAt(draft, 'baseURL') ?? stringAt(fallback, 'baseURL')
+  const localPreset = stringAt(draft, 'localPreset') ?? stringAt(fallback, 'localPreset')
   const probe = {
     settingsNs: adapterNs,
     // Naming the route lets an adapter that already describes it answer from
@@ -556,6 +559,8 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
                     reasoningLevelsOnly={reasoning.levelsOnly}
                     defaultInput={Array.isArray(defaultInput) ? defaultInput : undefined}
                     probe={probe}
+                    {...localPreset === undefined ? {} : { showReachability: true, probeActionLabelKey: 'localSearch' as const }}
+                    {...props.routeEnabled === undefined ? {} : { routeEnabled: props.routeEnabled }}
                     probeBlocked={keyRemoval !== undefined ? 'keyRemovePending' : shownKeyFailure}
                     operations={operations}
                     onBusyChange={setListBusy}

@@ -19,9 +19,9 @@
  * folded, above the rows the user can still fill in by hand.
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { LlmDiscoveredModel } from '@deepseek-ai/dsh-api-remotes/client'
+import type { LlmDiscoveredModel, LlmDiscoveryFailure } from '@deepseek-ai/dsh-api-remotes/client'
 import { AnimatedRows, Button, IconPlusOutlineRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import { formatCapacity, modelRowFailures, parseCapacity } from './DeepSeekModelsEditor.tsx'
@@ -51,6 +51,19 @@ function textOf(model: ModelDraft, key: string): string {
 function numberOf(model: ModelDraft, key: string): number | undefined {
   const value = model[key]
   return typeof value === 'number' ? value : undefined
+}
+
+/** Select a localized reachability message from stable failure fields. */
+function discoveryReachability(failure: LlmDiscoveryFailure | undefined): keyof typeof en {
+  if (failure?.status === 401 || failure?.status === 403 || failure?.code === 'AUTH') {
+    return 'localServerAuthRequired'
+  }
+  if (failure?.status === 503 || failure?.code === 'SERVER') return 'localServerLoading'
+  if (failure?.status === 404 || failure?.status === 405 || failure?.status === 415
+    || failure?.status === 501 || failure?.code === 'DISCOVERY_UNSUPPORTED') {
+    return 'localServerUnsupported'
+  }
+  return 'localServerUnavailable'
 }
 
 /** What an interrogation needs, taken from the live form. */
@@ -100,6 +113,12 @@ export interface ModelListEditorProps {
   onReset?: () => void
   /** Endpoint facts for the fetch action. */
   probe: ProbeTarget
+  /** Show a reachability label independently of whether the saved route is enabled. */
+  showReachability?: boolean
+  /** Whether a saved local route may serve requests; changing to Off cancels an active search. */
+  routeEnabled?: boolean
+  /** Override the fetch action copy for a named endpoint. */
+  probeActionLabelKey?: keyof typeof en
   /**
    * Copy key naming why the fetch action is unavailable, or `undefined` when
    * it is. The card owns this because the key it would send is judged there:
@@ -120,6 +139,12 @@ export interface ModelListEditorProps {
    * answer, and the picker it opens, is still bound for this list.
    */
   onBusyChange: (busy: boolean) => void
+}
+
+type ModelListRequestState = {
+  identity: object
+  busy: boolean
+  reachability: keyof typeof en
 }
 
 /**
@@ -165,8 +190,41 @@ function adopt(candidate: LlmDiscoveredModel): ModelDraft {
 export function ModelListEditor(props: ModelListEditorProps): ReactNode {
   const { models, onChange, probe, operations, t, disabled, onBusyChange } = props
   const { catalogProvider } = props
-  const [busy, setBusy] = useState(false)
+  const requestIdentity = useMemo(() => ({}), [
+    operations,
+    probe.settingsNs,
+    probe.provider,
+    probe.baseURL,
+    probe.api,
+    probe.apiKey,
+    props.routeEnabled,
+    props.showReachability,
+  ])
+  const [requestState, setRequestState] = useState<ModelListRequestState | undefined>(undefined)
+  const state = requestState?.identity === requestIdentity ? requestState : undefined
+  const busy = state?.busy ?? false
+  const reachability = state?.reachability ?? 'localServerNotChecked'
+  const searchController = useRef<AbortController | undefined>(undefined)
+  const searchGeneration = useRef(0)
+  const mounted = useRef(false)
+  const updateRequestState = (next: Partial<Pick<ModelListRequestState, 'busy' | 'reachability'>>): void => {
+    setRequestState(current => ({
+      identity: requestIdentity,
+      busy: current?.identity === requestIdentity ? current.busy : false,
+      reachability: current?.identity === requestIdentity ? current.reachability : 'localServerNotChecked',
+      ...next,
+    }))
+  }
   useEffect(() => { onBusyChange(busy) }, [busy, onBusyChange])
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      searchGeneration.current += 1
+      searchController.current?.abort()
+      searchController.current = undefined
+    }
+  }, [requestIdentity])
   const [failure, setFailure] = useState<string | undefined>(undefined)
   const [inheritedCatalog, setInheritedCatalog] = useState<{
     provider: string
@@ -175,12 +233,17 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
   useEffect(() => {
     if (catalogProvider === undefined) return
     let current = true
-    void operations.discoverModels(probe.settingsNs, { provider: catalogProvider }).then((answer) => {
+    const controller = new AbortController()
+    void operations.discoverModels(probe.settingsNs, { provider: catalogProvider }, controller.signal).then((answer) => {
       if (!current) return
       setInheritedCatalog({ provider: catalogProvider, models: answer.kind === 'found' ? answer.models : [] })
       setFailure(answer.kind === 'refused' ? answer.message : undefined)
+    }).catch((error: unknown) => {
+      if (!current || controller.signal.aborted) return
+      setInheritedCatalog({ provider: catalogProvider, models: [] })
+      setFailure(error instanceof Error ? error.message : String(error))
     })
-    return () => { current = false }
+    return () => { current = false; controller.abort() }
   }, [catalogProvider, operations, probe.settingsNs])
   const catalog = inheritedCatalog?.provider === catalogProvider ? inheritedCatalog?.models : undefined
   const inputDefaults = useMemo(() => new Map(catalog?.map(model => [model.id, model.inputModalities])), [catalog])
@@ -227,20 +290,30 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
   }
 
   const fetchModels = async (): Promise<void> => {
-    setBusy(true)
+    searchController.current?.abort()
+    const controller = new AbortController()
+    searchController.current = controller
+    const generation = ++searchGeneration.current
+    updateRequestState({ busy: true })
     setFailure(undefined)
+    if (props.showReachability === true) updateRequestState({ reachability: 'localServerChecking' })
     try {
       const answer = await operations.discoverModels(probe.settingsNs, {
         ...probe.provider === undefined ? {} : { provider: probe.provider },
         ...probe.baseURL === undefined || probe.baseURL.length === 0 ? {} : { baseURL: probe.baseURL },
         ...probe.api === undefined ? {} : { api: probe.api },
         ...probe.apiKey === undefined ? {} : { apiKey: probe.apiKey },
-      })
+      }, controller.signal)
+      if (controller.signal.aborted || generation !== searchGeneration.current) return
       if (answer.kind === 'refused') {
         setFailure(answer.message)
+        if (props.showReachability === true) updateRequestState({ reachability: discoveryReachability(answer.failure) })
         return
       }
       const found = answer.models
+      if (props.showReachability === true) {
+        updateRequestState({ reachability: found.length === 0 ? 'localServerNoModels' : 'localServerFound' })
+      }
       if (catalogProvider !== undefined) setInheritedCatalog({ provider: catalogProvider, models: found })
       if (found.length === 0) {
         setFailure(t('fetchEmpty'))
@@ -250,8 +323,15 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
       setFlipped(new Set())
       // A listing may repeat an id; the picker and the list hold each model once.
       setCandidates([...new Map(found.map(model => [model.id, model])).values()])
+    } catch (error: unknown) {
+      if (controller.signal.aborted || generation !== searchGeneration.current) return
+      if (props.showReachability === true) updateRequestState({ reachability: 'localServerUnavailable' })
+      setFailure(error instanceof Error ? error.message : String(error))
     } finally {
-      setBusy(false)
+      if (generation === searchGeneration.current && mounted.current) {
+        searchController.current = undefined
+        updateRequestState({ busy: false })
+      }
     }
   }
 
@@ -357,11 +437,12 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
             : askable ? undefined : t('fetchNeedsBaseUrl')}
           onClick={() => { void fetchModels() }}
         >
-          {busy ? t('fetching') : t('fetchModels')}
+          {busy ? t('fetching') : t(props.probeActionLabelKey ?? 'fetchModels')}
         </Button>
       )}
       notice={(
         <>
+          {props.showReachability === true ? <p role="status">{t(reachability)}</p> : null}
           {props.listFailure === undefined ? null : <p className={styles['error']}>{props.listFailure}</p>}
           {failure === undefined ? null : <p className={styles['error']}>{failure}</p>}
         </>

@@ -102,8 +102,15 @@ export type {
   PiAiThinkingFormat,
 } from './catalog.ts'
 
+/** Stable identities for the Local Inference presets shown in Models settings. */
+export type PiAiLocalPreset = 'ollama' | 'lm-studio' | 'llama-cpp' | 'local-ai-launcher'
+
 /** Configuration for one pi-ai provider route; the `providers` dict key IS the route. */
 export interface PiAiProviderProfile {
+  /** Whether new Harness requests may select this route (omission keeps existing routes enabled). */
+  enabled?: boolean
+  /** Local Inference preset identity retained when its endpoint is edited. */
+  localPreset?: PiAiLocalPreset
   /** Credential reference (environment-variable name) resolved per request through `ctx.credentials`. */
   apiKeyEnv?: string
   /** Name shown by configuration surfaces; defaults to the route key. */
@@ -215,7 +222,9 @@ export interface PiAiProviderProfile {
 
 /** Validated profile with its route stamped and every adapter-owned default resolved. */
 export interface ResolvedPiAiProviderProfile
-  extends Omit<PiAiProviderProfile, 'apiKeyEnv' | 'retryPolicy' | 'models' | 'displayName' | 'requestImageMaxBytes'> {
+  extends Omit<PiAiProviderProfile, 'enabled' | 'apiKeyEnv' | 'retryPolicy' | 'models' | 'displayName' | 'requestImageMaxBytes'> {
+  /** Whether a new Harness request may select this route. */
+  enabled: boolean
   /** Harness route key and the `Models` collection key (the configuration dict key). */
   provider: string
   /** Resolved display name for selectors and configuration surfaces. */
@@ -371,6 +380,8 @@ const modelProfile: z<PiAiModelProfile> = z.object({
 const modelOverride: z<PiAiModelOverride> = z.object(modelFields)
 
 const profile = z.object({
+  enabled: z.boolean().default(true),
+  localPreset: z.union(['ollama', 'lm-studio', 'llama-cpp', 'local-ai-launcher']),
   apiKeyEnv: z.string().role('credential-ref'),
   displayName: z.string(),
   api: z.union(supportedProtocols()),
@@ -439,8 +450,18 @@ export function rowProfile(config: ProviderRowConfig): PiAiProviderProfile {
  * @throws Error naming the route and configuration entry that cannot be served.
  */
 export function assertServiceable(config: Options, previous?: Options): void {
-  const changed = Object.fromEntries(Object.entries(config.providers ?? {}).filter(([provider, profile]) =>
-    !deepEqualJson(profile, previous?.providers?.[provider])))
+  const changed = Object.fromEntries(Object.entries(config.providers ?? {}).filter(([provider, profile]) => {
+    const before = previous?.providers?.[provider]
+    if (deepEqualJson(profile, before)) return false
+    if (before === undefined || profile.enabled !== false || before.enabled === false) return true
+    const nextFields = { ...profile }
+    const beforeFields = { ...before }
+    delete nextFields.enabled
+    delete beforeFields.enabled
+    // Turning a route Off must remain available even when a catalog update
+    // made its stored models unserviceable; bringing it back On is validated.
+    return !deepEqualJson(nextFields, beforeFields)
+  }))
   resolveProfiles(changed)
 }
 
@@ -590,6 +611,7 @@ export function resolveProfiles(
     const { apiKeyEnv, retryPolicy, models: _models, displayName: _displayName, requestImageMaxBytes, ...rest } = source
     resolved.set(provider, {
       ...rest,
+      enabled: source.enabled ?? true,
       ...requestImageMaxBytes === undefined ? {} : { maxImageBytes: requestImageMaxBytes },
       provider,
       displayName,

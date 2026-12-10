@@ -139,6 +139,7 @@ export function requireBuilt(name: string): unknown {
  * surface: with no stored preference the client derives its initial locale
  * from the browser, and Playwright's default browser asks for English.
  */
+export const EN_BROWSER_LOCALE = 'en-US'
 export const ZH_BROWSER_LOCALE = 'zh-CN'
 
 /** Same-day anchor for seeded event times and the Asia/Shanghai browser clock. */

@@ -1,66 +1,76 @@
-- dialog "设置":
-  - text: 设置
+- dialog "Settings":
+  - text: Settings
   - navigation:
-    - button "通用设置"
-    - button "模型"
-    - button "插件管理"
-    - button "Agent 预设"
-    - button "远程连接"
-  - button "打开配置文件"
-  - button "关闭"
-  - heading "模型" [level=2]
-  - paragraph: 填入各提供商的 API 密钥即可使用其模型。
+    - button "General"
+    - button "Models"
+    - button "Plugins"
+    - button "Agent presets"
+    - button "Remote connection"
+  - button "Open configuration file"
+  - button "Close"
+  - heading "Models" [level=2]
+  - paragraph: Enter your API keys to use models from the following providers.
   - list:
     - listitem:
-      - text: minimax-cn
-      - img "API 密钥已配置"
-      - button "编辑 minimax-cn": 编辑
-      - button "删除 minimax-cn": 删除
+      - text: Ollama Route off Server not checked
+      - button "Set up Ollama"
     - listitem:
-      - text: Acme 网关 acme-gateway 自定义
-      - button "删除 Acme 网关 (acme-gateway)": 删除
-      - text: API 密钥
-      - textbox "API 密钥":
-        - /placeholder: 输入 API 密钥
-      - region "模型":
-        - button "模型" [expanded]
-        - text: 已自定义
-        - button "恢复默认"
-        - button "获取可用模型"
-        - textbox "模型 ID 1":
-          - /placeholder: 模型 ID
+      - text: LM Studio Route off Server not checked
+      - button "Set up LM Studio"
+    - listitem:
+      - text: llama.cpp Route off Server not checked
+      - button "Set up llama.cpp"
+    - listitem:
+      - text: minimax-cn
+      - img "API key configured"
+      - button "Edit minimax-cn": Edit
+      - button "Delete minimax-cn": Delete
+    - listitem:
+      - text: Acme Gateway acme-gateway Custom
+      - button "Delete Acme Gateway (acme-gateway)": Delete
+      - text: API key
+      - textbox "API key":
+        - /placeholder: Enter your API key
+      - region "Models":
+        - button "Models" [expanded]
+        - text: Customized
+        - button "Restore defaults"
+        - button "Fetch available models"
+        - textbox "Model ID 1":
+          - /placeholder: Model ID
           - text: order-second
-        - text: 显示名称
-        - textbox "显示名称 1":
-          - /placeholder: 显示名称
-          - text: 手机上的完整显示名称
-        - button "模型选项 1" [expanded]
-        - button "删除模型 1"
-        - text: 上下文窗口
-        - textbox "上下文窗口 1":
+        - text: Display name
+        - textbox "Display name 1":
+          - /placeholder: Display name
+          - text: Full display name on mobile
+        - button "Model options 1" [expanded]
+        - button "Delete model 1"
+        - text: Context window
+        - textbox "Context window 1":
           - /placeholder: 1M
-        - text: 最大输出 token 数
-        - textbox "最大输出 token 数 1":
+        - text: Max output tokens
+        - textbox "Max output tokens 1":
           - /placeholder: 128K
-        - group "输入类型 1":
-          - text: 输入类型
-          - checkbox "文本" [checked] [disabled]
-          - text: 文本
-          - checkbox "图片"
-          - text: 图片
-        - group "推理等级 1":
-          - text: 推理等级
-          - button "推理等级说明": "?"
-          - switch "推理等级 1"
+        - group "Input types 1":
+          - text: Input types
+          - checkbox "Text" [checked] [disabled]
+          - text: Text
+          - checkbox "Image"
+          - text: Image
+        - group "Reasoning levels 1":
+          - text: Reasoning levels
+          - button "About reasoning levels": "?"
+          - switch "Reasoning levels 1"
         - text: order-third
-        - button "模型选项 2"
-        - button "删除模型 2"
+        - button "Model options 2"
+        - button "Delete model 2"
         - text: acme-large
-        - button "模型选项 3"
-        - button "删除模型 3"
-        - button "添加模型"
-      - region "高级设置":
-        - button "高级设置"
-      - button "取消"
-      - button "保存"
-  - button "添加模型提供商"
+        - button "Model options 3"
+        - button "Delete model 3"
+        - button "Add model"
+      - region "Advanced settings":
+        - button "Advanced settings"
+      - button "Cancel"
+      - button "Apply"
+  - button "Add model provider"
+  - button "Add Local AI Launcher"

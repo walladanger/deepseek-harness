@@ -7,7 +7,7 @@
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {
-  LlmDiscoveredModel, LlmModelDiscoveryRequest,
+  LlmDiscoveredModel, LlmDiscoveryFailure, LlmModelDiscoveryRequest,
   SettingsNamespaceView, SettingsPathOpView,
 } from '@deepseek-ai/dsh-api-remotes/client'
 
@@ -27,8 +27,8 @@ export type SettingsWriteOutcome =
 export type ModelDiscoveryOutcome =
   /** The candidates the provider disclosed, in its own order. */
   | { readonly kind: 'found'; readonly models: readonly LlmDiscoveredModel[] }
-  /** The interrogation was refused, with the Host's own diagnostic. */
-  | { readonly kind: 'refused'; readonly message: string }
+  /** The interrogation was refused, retaining stable failure fields for localized status. */
+  | { readonly kind: 'refused'; readonly message: string; readonly failure?: LlmDiscoveryFailure }
 
 /** The Host operations the Models page and its cards invoke. */
 export interface ModelsOperations {
@@ -62,9 +62,14 @@ export interface ModelsOperations {
    * Ask a provider endpoint what models it serves.
    * @param settingsNs - namespace whose adapter family answers.
    * @param request - endpoint facts as the form currently shows them.
+   * @param signal - optional cancellation signal for a stale or closed form.
    * @returns the candidates, or the refusal.
    */
-  discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest): Promise<ModelDiscoveryOutcome>
+  discoverModels(
+    settingsNs: string,
+    request: LlmModelDiscoveryRequest,
+    signal?: AbortSignal,
+  ): Promise<ModelDiscoveryOutcome>
 }
 
 /**
@@ -89,11 +94,16 @@ export function createModelsOperations(ctx: ClientContext): ModelsOperations {
       const { code, message } = response.error
       return code === 'settings/conflict' ? { kind: 'conflict', message } : { kind: 'refused', message }
     },
-    discoverModels: async (settingsNs, request) => {
-      const response = await ctx.remote.llm.discoverModels(settingsNs, request)
-      return response.ok
-        ? { kind: 'found', models: response.value }
-        : { kind: 'refused', message: response.error.message }
+    discoverModels: async (settingsNs, request, signal) => {
+      const response = await ctx.remote.llm.discoverModels(settingsNs, request, signal)
+      if (response.ok) return { kind: 'found', models: response.value }
+      return {
+        kind: 'refused',
+        message: response.error.message,
+        ...(response.error.code === 'llm/model-discovery-rejected'
+          ? { failure: response.error.details.discoveryFailure }
+          : {}),
+      }
     },
   }
 }

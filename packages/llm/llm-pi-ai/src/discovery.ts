@@ -66,6 +66,9 @@ const GEMINI_MODEL_LIMIT = 1000
  */
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
+/** Upper bound for one endpoint listing, including its response body. */
+const DISCOVERY_TIMEOUT_MS = 10_000
+
 /** Capacity fields nested by enriched model-directory replies. */
 interface ListingLimit {
   context?: unknown
@@ -304,6 +307,8 @@ function usableProbeKey(raw: string): string {
 
 /** Host-owned profile inputs that a configuration draft deliberately omits. */
 export interface StoredModelDiscoveryProfile {
+  /** Endpoint stored with the profile; stored auth is reusable only at this origin. */
+  readonly baseURL: string | undefined
   /** Deployment headers configured on the named route. */
   readonly headers: Readonly<Record<string, string>> | undefined
   /** Resolve the named route's credential only when the draft carries none. */
@@ -358,6 +363,16 @@ export async function discoverModels(
       'DISCOVERY_UNSUPPORTED',
     )
   }
+  let endpoint: URL
+  try {
+    endpoint = new URL(request.baseURL)
+  } catch (error: unknown) {
+    throw new LlmError('enter a valid HTTP or HTTPS endpoint URL', 'DISCOVERY_INVALID_URL', { cause: error })
+  }
+  if ((endpoint.protocol !== 'http:' && endpoint.protocol !== 'https:')
+    || endpoint.username.length > 0 || endpoint.password.length > 0) {
+    throw new LlmError('the endpoint must use HTTP or HTTPS and must not include a username or password', 'DISCOVERY_INVALID_URL')
+  }
   const url = listingUrl(request.baseURL, api)
   // A key typed into the form wins: it may replace the stored key that is
   // failing. The stored profile is asked past the catalog and protocol checks,
@@ -365,11 +380,28 @@ export async function discoverModels(
   // stored credential it supersedes. A route may still authenticate through a
   // deployment-owned Authorization header when neither key exists.
   const stored = storedProfile?.()
-  const supplied = request.apiKey ?? await stored?.resolveApiKey()
+  let storedOrigin: string | undefined
+  try {
+    if (stored?.baseURL !== undefined) {
+      const storedURL = new URL(stored.baseURL)
+      if ((storedURL.protocol === 'http:' || storedURL.protocol === 'https:')
+        && storedURL.username.length === 0 && storedURL.password.length === 0) {
+        storedOrigin = storedURL.origin
+      }
+    }
+  } catch (_error: unknown) {
+    // A broken stored endpoint must not prevent searching the explicit draft URL.
+    storedOrigin = undefined
+  }
+  const sameStoredOrigin = storedOrigin !== undefined && storedOrigin === endpoint.origin
+  const reusableStored = sameStoredOrigin ? stored : undefined
+  const supplied = request.apiKey ?? await reusableStored?.resolveApiKey()
   const apiKey = supplied === undefined ? undefined : usableProbeKey(supplied)
+  const timeout = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS)
+  const signal = request.signal === undefined ? timeout : AbortSignal.any([request.signal, timeout])
   let response: Response
   try {
-    const headers = new Headers(stored?.headers === undefined ? undefined : Object.entries(stored.headers))
+    const headers = new Headers(reusableStored?.headers === undefined ? undefined : Object.entries(reusableStored.headers))
     headers.set('accept', 'application/json')
     if (api === 'anthropic-messages') {
       headers.set('anthropic-version', ANTHROPIC_VERSION)
@@ -383,18 +415,32 @@ export async function discoverModels(
     response = await fetch(url, {
       method: 'GET',
       headers,
-      ...request.signal === undefined ? {} : { signal: request.signal },
+      signal,
+      redirect: 'manual',
     })
   } catch (error: unknown) {
     if (request.signal?.aborted) {
       throw new LlmError('model discovery aborted by caller', 'ABORTED', { cause: error })
     }
+    if (timeout.aborted) {
+      throw new LlmError(`model discovery exceeded ${DISCOVERY_TIMEOUT_MS} ms`, 'DISCOVERY_TIMEOUT', { cause: error })
+    }
     throw new LlmError(`could not reach ${url}`, 'DISCOVERY_FAILED', { cause: error })
+  }
+  if (response.status >= 300 && response.status < 400) {
+    throw new LlmError(`${url} redirected; model discovery does not follow redirects`, 'DISCOVERY_REDIRECT', {
+      status: response.status,
+    })
   }
   if (!response.ok) {
     throw new LlmError(
       `${url} answered ${response.status}${response.status === 401 || response.status === 403 ? '; check the API key' : ''}`,
-      'DISCOVERY_FAILED',
+      response.status === 401 || response.status === 403
+        ? 'AUTH'
+        : response.status === 503
+          ? 'SERVER'
+          : 'DISCOVERY_FAILED',
+      { status: response.status },
     )
   }
   let text: string
@@ -406,6 +452,9 @@ export async function discoverModels(
     // for a cancellation before the request went out.
     if (request.signal?.aborted) {
       throw new LlmError('model discovery aborted by caller', 'ABORTED', { cause: error })
+    }
+    if (timeout.aborted) {
+      throw new LlmError(`model discovery exceeded ${DISCOVERY_TIMEOUT_MS} ms`, 'DISCOVERY_TIMEOUT', { cause: error })
     }
     throw error
   }
