@@ -15,6 +15,25 @@ const runnerPrivatePnpmDestination = /^\$\{\{ runner\.temp \}\}\/setup-pnpm-\$\{
 const nativeWindowsPnpmDestination = '${{ runner.temp }}/setup-pnpm-js-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}'
 
 describe('CI workflow', () => {
+  it.each([
+    ['.github/workflows/ci.yml', 'ubuntu-24.04', [
+      'node-24', 'node-24-coverage', 'node-24-coverage-report', 'node-24-lint',
+      'node-24-build', 'node-24-consumers', 'node-24-web-snapshot',
+    ]],
+    ['.github/workflows/ci-windows.yml', 'windows-2025', [
+      'windows-publisher', 'windows-build', 'windows-coverage', 'windows-native-tests',
+    ]],
+  ] as const)('runs %s enterprise jobs on %s when the repository is a fork', (file, runner, jobs) => {
+    const workflow = loadWorkflow(file)
+    for (const name of jobs) {
+      const selector = workflowJob(workflow, name)['runs-on']
+      expect(evaluateRunsOn(selector, {
+        vars: {},
+        github: { event: { repository: { fork: true } } },
+      }), name).toBe(runner)
+    }
+  })
+
   it('keeps at most sixteen worker jobs active across PR workflows while Python runtime targets follow the SDK suite', () => {
     const ci = loadWorkflow('.github/workflows/ci.yml')
     const ciWindows = loadWorkflow('.github/workflows/ci-windows.yml')
@@ -730,7 +749,7 @@ describe('CI workflow', () => {
       return evaluateRunsOn(expression, {
         vars,
         fromJSON: JSON.parse,
-        github: { event: { pull_request: { user: { login } } } },
+        github: { event: { repository: { fork: false }, pull_request: { user: { login } } } },
       })
     }
     for (const [name, selector, variable, pool, hosted] of [
