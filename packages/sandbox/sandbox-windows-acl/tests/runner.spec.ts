@@ -16,6 +16,17 @@ import { resolvePwshPath } from '@deepseek-ai/dsh-pwsh-local'
 import { AclWriteGrant, tempWriteSid, workspaceWriteSid } from '../src/index.ts'
 
 const isWin32 = process.platform === 'win32'
+
+// GitHub's standard Windows images run jobs as the built-in Administrator with an
+// elevated token, which keeps WRITE_DAC through Administrators ownership and
+// bypasses the directory deny these cases build. Their preconditions cannot hold
+// there, so they run only under a non-elevated token.
+function elevatedToken(): boolean {
+  if (!isWin32) return false
+  const probe = spawnSync(resolvePwshPath(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', '[Environment]::IsPrivilegedProcess'], { encoding: 'utf8' })
+  return probe.status === 0 && probe.stdout.trim() === 'True'
+}
+const elevated = elevatedToken()
 const runnerEntry = fileURLToPath(new URL('../src/runner.ts', import.meta.url))
 
 // Functional probe, not where.exe: spawnSync never throws on a missing
@@ -526,7 +537,7 @@ describe.skipIf(!isWin32 || !pwshAvailable())('windows-acl runner', () => {
     }
   }, 30_000)
 
-  it('a FullControl open inside a granted root still works for files (the deny inherits to containers only)', () => {
+  it.skipIf(elevated)('a FullControl open inside a granted root still works for files (the deny inherits to containers only)', () => {
     // The ambient-delete deny is 0x40, a member of FILE_ALL_ACCESS: inheriting
     // it onto files would deny every GENERIC_ALL/FullControl open by the user,
     // Administrators, SYSTEM, or the DSH host. Directories inside a granted
