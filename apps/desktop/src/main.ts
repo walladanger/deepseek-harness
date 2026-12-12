@@ -411,6 +411,8 @@ async function main(): Promise<void> {
   let startup: Promise<void> | undefined
   let workspaceRecovery: Promise<void> | undefined
   let mainWindow: BrowserWindow | undefined
+  let controlCenterWindow: BrowserWindow | undefined
+  const closeControlCenter = (): void => { controlCenterWindow?.destroy() }
   let welcomeWindow: BrowserWindow | undefined
   const installFileDrag = (): (() => Promise<void>) => installDesktopFileDrag(
     event => assertProductSender(event),
@@ -491,6 +493,10 @@ async function main(): Promise<void> {
   })
   const appPreload = fileURLToPath(new URL('./preload-app.cjs', import.meta.url))
   const applicationUrl = `${SCHEME}://app/`
+  const controlCenterUrl = `${applicationUrl}?view=agent-control-center`
+  const ownsFrame = (window: BrowserWindow | undefined, event: Pick<IpcMainEvent, 'sender' | 'senderFrame'>): window is BrowserWindow =>
+    window !== undefined && !window.isDestroyed() && event.sender === window.webContents
+    && event.senderFrame === window.webContents.mainFrame
   let hostUrl: string | undefined
   let hostCookie: string | undefined
   const browserGuests = new DesktopBrowserGuests(() => hostUrl)
@@ -621,6 +627,7 @@ async function main(): Promise<void> {
         }, (enabled) => { analyticsEnabled = enabled })
       },
       stop: async () => {
+        closeControlCenter()
         analyticsEnabled = false
         stopAccount?.()
         try { await host.stop(requireCleanStop) }
@@ -641,6 +648,57 @@ async function main(): Promise<void> {
     if (state.phase === 'error') reportFatal(state.failure, 'host')
     else if (!shuttingDown) backendReady = state.phase === 'ready'
   })
+
+  const controlCenterAvailable = (): boolean => enteredWorkspace && !isQuitting() && !isMandatory()
+    && backend.state.phase === 'ready'
+  const reportControlCenterFailure = (): void => {
+    closeControlCenter()
+    if (!controlCenterAvailable()) return
+    const { agentControlCenter, agentControlCenterFailed } = currentDesktopLocale().messages
+    void dialog.showMessageBox({ type: 'error', title: agentControlCenter, message: agentControlCenterFailed })
+      .catch((error: unknown) => { console.error(error) })
+  }
+  const openControlCenter = async (): Promise<void> => {
+    if (!controlCenterAvailable()) return
+    if (controlCenterWindow !== undefined) {
+      if (controlCenterWindow.isMinimized()) controlCenterWindow.restore()
+      controlCenterWindow.show()
+      controlCenterWindow.focus()
+      return
+    }
+    const window = new BrowserWindow({
+      title: currentDesktopLocale().messages.agentControlCenter,
+      width: 1440, height: 900, minWidth: 520, minHeight: 600, show: false,
+      backgroundColor: chromeFallbackFill(),
+      webPreferences: {
+        preload: fileURLToPath(new URL('./preload-control-center.cjs', import.meta.url)),
+        sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true,
+      },
+    })
+    controlCenterWindow = window
+    window.once('closed', () => { controlCenterWindow = undefined })
+    window.on('page-title-updated', (event) => { event.preventDefault() })
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    window.webContents.on('will-navigate', (event) => { event.preventDefault() })
+    window.webContents.on('preload-error', (_event, _path, error) => {
+      if (controlCenterWindow !== window) return
+      console.error('Control Center preload failed', error)
+      reportControlCenterFailure()
+    })
+    window.webContents.on('render-process-gone', (_event, details) => {
+      if (controlCenterWindow !== window || details.reason === 'clean-exit') return
+      console.error('Control Center renderer exited', details.reason)
+      reportControlCenterFailure()
+    })
+    try {
+      await window.loadURL(controlCenterUrl)
+      if (controlCenterWindow === window && controlCenterAvailable()) window.show()
+    } catch (error) {
+      if (controlCenterWindow !== window) return
+      console.error('Control Center document failed to load', error)
+      reportControlCenterFailure()
+    }
+  }
 
   const updateErrors = new WeakMap<DesktopUpdateState, Promise<void>>()
   const showUpdateFailure = (state: DesktopUpdateState): Promise<void> => {
@@ -857,6 +915,9 @@ async function main(): Promise<void> {
 
   ipcMain.handle(DESKTOP_IPC.boot, async (event) => {
     assertDesktopSender(event, ['app'])
+    if (!ownsFrame(mainWindow, event) && !ownsFrame(controlCenterWindow, event)) {
+      throw new Error('dsh desktop: rejected boot from an unowned frame')
+    }
     await startup
     if (backend.host === undefined || hostUrl === undefined) throw new Error('Desktop Host is unavailable')
     return { injections, streamBaseUrl: new URL(hostUrl).origin }
@@ -864,6 +925,10 @@ async function main(): Promise<void> {
 
   ipcMain.handle(DESKTOP_IPC.bootFailed, (event, message: unknown) => {
     assertDesktopSender(event, ['app'])
+    if (ownsFrame(controlCenterWindow, event)) {
+      reportControlCenterFailure()
+      return
+    }
     if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
       throw new Error('dsh desktop: rejected startup failure from a non-primary frame')
     }
@@ -881,7 +946,9 @@ async function main(): Promise<void> {
   })
 
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['ws://127.0.0.1/*', 'wss://127.0.0.1/*'] }, (details, callback) => {
-    if (hostUrl === undefined || hostCookie === undefined || details.webContentsId !== mainWindow?.webContents.id) {
+    const owner = details.webContentsId
+    if (hostUrl === undefined || hostCookie === undefined || owner === undefined
+      || (owner !== mainWindow?.webContents.id && owner !== controlCenterWindow?.webContents.id)) {
       callback({})
       return
     }
@@ -923,14 +990,18 @@ async function main(): Promise<void> {
     nativeTheme.themeSource = source
   })
   ipcMain.handle(DESKTOP_IPC.localeBootstrap, async (event) => {
-    if (event.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow.webContents.mainFrame
-      || new URL(event.senderFrame.url).origin !== new URL(applicationUrl).origin) {
+    assertDesktopSender(event, ['app'])
+    if (!ownsFrame(mainWindow, event) && !ownsFrame(controlCenterWindow, event)) {
       throw new Error('desktop welcome: rejected locale request from an unowned frame')
     }
     if (welcomeBackend === undefined) throw new Error('desktop welcome: backend unavailable')
     return { languages: systemLanguages, preference: await welcomeBackend.readLocalePreference() }
   })
   ipcMain.on(DESKTOP_IPC.localeChanged, (event, next: unknown) => {
+    if (ownsFrame(controlCenterWindow, event) && event.senderFrame?.url === controlCenterUrl && typeof next === 'string') {
+      controlCenterWindow.setTitle(resolveDesktopStartupLocale(next, systemLanguages).messages.agentControlCenter)
+      return
+    }
     const window = mainWindow
     if (window === undefined || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame
       || typeof next !== 'string') return
@@ -1280,6 +1351,11 @@ async function main(): Promise<void> {
     { type: 'separator' },
     shortcuts.settingsMenuItem(currentDesktopLocale().messages.settingsMenu,
       enteredWorkspace && !isMandatory(), () => { focusPrimaryWindow() }),
+    { label: currentDesktopLocale().messages.agentControlCenter, enabled: controlCenterAvailable(),
+      click: () => { void openControlCenter().catch((error: unknown) => {
+        console.error('Control Center window creation failed', error)
+        reportControlCenterFailure()
+      }) } },
     { type: 'separator' },
     { label: currentDesktopLocale().messages.checkUpdatesMenu, click: () => { void openUpdatePrompt(true) } },
     ...process.platform === 'darwin' || process.platform === 'win32'
@@ -1478,6 +1554,7 @@ async function main(): Promise<void> {
   let openingWelcome: Promise<void> | undefined
   const showWelcome = (): Promise<void> => {
     if (quitting) return Promise.resolve()
+    closeControlCenter()
     if (welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) {
       if (!welcomeWindow.isVisible()) void track('auth_page_view', {})
       welcomeWindow.show()
@@ -1586,6 +1663,7 @@ async function main(): Promise<void> {
   const finishQuit = (): void => {
     quitting = true
     shuttingDown = true
+    closeControlCenter()
     updateJournal?.action('quit-requested')
     quitConfirmation.dispose()
     backgroundNotice?.dispose()
@@ -1652,6 +1730,7 @@ async function main(): Promise<void> {
     }, (state) => {
       if (state.error !== 'authentication-required') policyAuthenticationQueued = false
       if (state.blocking) {
+        closeControlCenter()
         for (const controller of ordinaryDialogs) controller.abort()
         if (!wasBlocking) updateDialog.cancel()
       }

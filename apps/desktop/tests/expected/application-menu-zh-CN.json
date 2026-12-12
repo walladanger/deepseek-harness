@@ -12,6 +12,10 @@
     "enabled": false
   },
   {
+    "label": "智能体控制中心",
+    "enabled": false
+  },
+  {
     "type": "separator"
   },
   {

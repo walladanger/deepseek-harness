@@ -61,6 +61,41 @@ The [Linux snapshots and artifacts job](https://github.com/walladanger/deepseek-
 
 [PR #1](https://github.com/walladanger/deepseek-harness/pull/1) remains a draft with no submitted reviews or requested reviewers. The inherited issue and approval workflows still fail on the fork. The next action is to check CI on the template correction and obtain independent review of DSH-001. DSH-002 still requires the clean Windows checkout and supported profile launches after that review.
 
+## 2026-12-05 · Agent Control Center kickoff
+
+Codex created the local `codex/agent-control-center-production` branch in a worktree linked to the owner-confirmed checkout, based on `origin/docs/production-agent-guide` at the draft PR head. The fork default `origin/master` and `origin/feature/native-local-models-agent-workspace` both matched the [tracked baseline](tracker.json).
+
+| Area | Starting point |
+|---|---|
+| Team tasks and dispatch | [Team](../../packages/team/agent-team/README.md) owns task revisions and persistence. [Subagent messaging](../../packages/subagent/subagent/README.md#messaging-interrupting-and-discovering) can start an idle turn or resume a cold target under its live root. Reuse both for assignment and delivery. |
+| Schedules | [Schedule](../../packages/schedule/schedule/README.md) owns persisted automation delivery and receipts. [Schedule UI](../../packages/client/ui-schedule/README.md) presents its existing catalog. A delivery receipt acknowledges the inbox write. A diagnostic completion will need its own outcome. |
+| Desktop and Web | [Desktop](../../apps/desktop/README.md) already keeps the Host running when the main window hides. The [Team client](../../packages/client/ui-agent-team/README.md) projects the member tree and shared tasks. Check how a second authenticated renderer can use the existing Host before wiring the control window. |
+| SSH | The [existing SSH provider](../../packages/ssh/ssh/README.md) requires Linux or macOS on both endpoints. Verify a Windows-compatible execution provider before committing to Windows SSH support. |
+
+The first slice is one PC Operations channel shown in Desktop and Web using the same Session and Team identifiers. The [browser scenario](../../apps/web/tests/agent-team-panel.e2e.ts) passed with two authenticated browser contexts observing one task through claim and completion, including an update after the second window closed. The [Desktop shell](../../apps/desktop/src/main.ts) currently attaches the Host credential to WebSocket requests from the primary renderer. Add the control window as a second owned renderer for that transport, then verify that dispatch wakes the intended idle teammate and closing the control window preserves ordinary chat.
+
+On Windows with Node 24.22.3 and pnpm 11.28.5, dependency installation passed with `pnpm install --frozen-lockfile --network-concurrency=4 --fetch-retries=1 --fetch-timeout=20000 --reporter=append-only`. The focused tests passed all 24 cases with `CI=true` and `DSH_TELEMETRY_DISABLED=1`.
+
+```powershell
+pnpm run test packages/team/agent-team/tests/persistence.spec.ts packages/subagent/subagent/tests/sibling-messages.spec.ts packages/schedule/schedule/tests/target-restart.spec.ts
+```
+
+`pnpm run build:artifacts` passed all eight checks and `pnpm run build:check` passed both compiler checks. The new browser scenario passed with `DSH_SNAPSHOT=replay` and the pinned Playwright Chromium build.
+
+```powershell
+pnpm run test:web:built apps/web/tests/agent-team-panel.e2e.ts -t 'shares the PC Operations task board'
+```
+
+## 2026-12-06 · Desktop Control Center window
+
+The [Desktop shell](../../apps/desktop/src/main.ts) opens one Agent Control Center from the application menu once the workspace and Host are ready. It loads the existing Session and Team views against that Host. The dedicated preload exposes Host bootstrap and locale calls. Closing the Control Center withdraws its renderer authorization while the Host and primary window stay live.
+
+`pnpm run test apps/desktop/tests/main-startup.spec.ts apps/desktop/tests/shell-file-selection.spec.ts` passed 195 cases. The tests cover the localized menu, a shared Host credential scoped to both owned renderers, rejection after close, and isolated handling of a secondary boot failure. `pnpm run build:artifacts` passed eight checks, `pnpm run build:check` passed both compiler checks, `pnpm run doc-sync` passed 43 checks, and `pnpm run lint:contracts-ready` reported zero errors and warnings.
+
+The Windows `pnpm run start:desktop` smoke used isolated Harness and Electron data. It opened the real caption menu and invoked the Control Center command, verified that both renderers mounted against the same Host, checked the separate window title, and closed the Control Center while the main workspace remained live.
+
+Next, create or select the PC Operations Session by a durable identity, open its Team view directly from the Control Center, and connect task assignment to delivery through the existing subagent messaging API. Verify that dispatch wakes the intended idle teammate.
+
 ## 2026-12-08 · LI-01 Windows baseline audit
 
 Codex resumed in the clean codex/li-01-baseline worktree at the [published LI-01 claim](https://github.com/walladanger/deepseek-harness/tree/codex/li-01-baseline), based on the baseline pinned in [tracker.json](tracker.json). The git ls-remote command confirmed the claim branch was published. [Draft PR #1](https://github.com/walladanger/deepseek-harness/pull/1) targets feature/native-local-models-agent-workspace from docs/production-agent-guide. The guide branch also carries the separate Control Center assignment. The Control Center stayed in its separate [production branch](https://github.com/walladanger/deepseek-harness/tree/codex/agent-control-center-production); the original checkout UI and catalog edits stayed outside this audit.
