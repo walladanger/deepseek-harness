@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import Schema from '@deepseek-ai/schemastery'
 import { Context } from '@deepseek-ai/cordis'
 import { bindSnapshotSelector, RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
-import type { SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
+import type { LlmDiscoveredModel, LlmDiscoveryFailure, LlmModelDiscoveryRequest, SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { ModelsSection, providerCopy } from '../src/client/ModelsSection.tsx'
 import type { ModelsSectionInjected, ModelsSectionProps } from '../src/client/ModelsSection.tsx'
@@ -30,6 +30,8 @@ const PiAiConfig = Schema.object({
   providers: Schema.dict(Schema.object({
     apiKey: Schema.string().role('secret'),
     apiKeyEnv: Schema.string().role('credential-ref'),
+    enabled: Schema.boolean().default(true),
+    localPreset: Schema.union(['ollama', 'lm-studio', 'llama-cpp', 'local-ai-launcher']),
     displayName: Schema.string(),
     api: Schema.union(PROTOCOLS),
     baseURL: Schema.string(),
@@ -58,7 +60,20 @@ const DISCOVERY_FAILURES: {
   'llm/model-discovery-rejected': message =>
     new RemoteError('llm/model-discovery-rejected', message, { settingsNs: 'llm-pi-ai' }),
 }
-function fail(message: string, code: keyof typeof DISCOVERY_FAILURES) {
+function fail(
+  message: string,
+  code: keyof typeof DISCOVERY_FAILURES,
+  discoveryFailure?: LlmDiscoveryFailure,
+) {
+  if (code === 'llm/model-discovery-rejected' && discoveryFailure !== undefined) {
+    return {
+      ok: false as const,
+      error: new RemoteError('llm/model-discovery-rejected', message, {
+        settingsNs: 'llm-pi-ai',
+        discoveryFailure,
+      }),
+    }
+  }
   return { ok: false as const, error: DISCOVERY_FAILURES[code](message) }
 }
 /** Credentials answers over the Remote carrier, which has no envelope. */
@@ -771,7 +786,7 @@ describe('endpoint interrogation', () => {
     const types = within(screen.getByRole('group', { name: `${en.modelInputTypes} 1` }))
     await waitFor(() => { expect(types.getByRole<HTMLInputElement>('checkbox', { name: en.modelInputImage }).disabled).toBe(false) })
     expect(types.getByRole<HTMLInputElement>('checkbox', { name: en.modelInputImage }).checked).toBe(input?.length !== 1)
-    expect(discover).toHaveBeenCalledExactlyOnceWith('llm-pi-ai', { provider: 'openai' })
+    expect(discover).toHaveBeenCalledExactlyOnceWith('llm-pi-ai', { provider: 'openai' }, expect.any(AbortSignal))
     fireEvent.click(screen.getByText(en.apply))
     await waitFor(() => { expect(screen.queryByRole('button', { name: en.apply })).toBeNull() })
     expect(mutate).not.toHaveBeenCalled()
@@ -969,16 +984,31 @@ describe('endpoint interrogation', () => {
     expect(screen.queryByLabelText(`${en.modelAdvanced} 3`)).toBeNull()
   })
 
-  it('keeps the rows editable when the provider cannot be interrogated', async () => {
+  it.each([
+    [401, 'AUTH', en.localServerAuthRequired],
+    [503, 'SERVER', en.localServerLoading],
+    [405, 'DISCOVERY_FAILED', en.localServerUnsupported],
+  ] as const)('uses structured discovery failure data for endpoint status (%i)', async (status, code, statusCopy) => {
     const discover = vi.fn(() => Promise.resolve(
-      fail('https://proxy.example/v1/models answered 401; check the API key', 'llm/model-discovery-rejected'),
+      fail('endpoint refused the model listing', 'llm/model-discovery-rejected', { code, status }),
     ))
-    await mountSection({ discover })
-    openEditor('openai')
+    await mountSection({
+      discover,
+      providers: {
+        'ollama-local': {
+          localPreset: 'ollama',
+          api: 'openai-completions',
+          baseURL: 'http://127.0.0.1:11434/v1',
+          models: [{ id: 'qwen-local' }],
+        },
+      },
+    })
+    openEditor('ollama-local')
 
-    fireEvent.click(screen.getByText(en.fetchModels))
+    fireEvent.click(screen.getByText(en.localSearch))
 
-    await screen.findByText(/answered 401; check the API key/)
+    await screen.findByText('endpoint refused the model listing')
+    await waitFor(() => { expect(screen.getByRole('status').textContent).toBe(statusCopy) })
     // The failure is a detour, not a dead end: hand-entry is still offered.
     expect(screen.getByRole('button', { name: en.addModel })).toBeTruthy()
   })
@@ -1184,6 +1214,87 @@ describe('endpoint interrogation', () => {
     expect(screen.getByText(en.fetchNoMatches)).toBeTruthy()
     expect((within_(dialog, en.fetchSelectAll) as HTMLButtonElement).disabled).toBe(true)
   })
+
+  it('keeps local search draft-only and connects only the chosen models', async () => {
+    const discover = vi.fn(() => Promise.resolve(ok([
+      { id: 'qwen3.8:27b', name: 'Qwen 3.8 27B' },
+    ])))
+    const { mutate, set } = await mountSection({ discover })
+
+    fireEvent.click(screen.getByRole('button', { name: en.localConfigure.replace('{provider}', () => 'Ollama') }))
+    fireEvent.change(screen.getByLabelText(en.keyInput), { target: { value: 'ollama-secret' } })
+    fireEvent.click(screen.getByRole('button', { name: en.localSearch }))
+
+    const picker = await screen.findByRole('dialog', { name: en.fetchTitle })
+    expect(lastProbe(discover)).toMatchObject({
+      settingsNs: 'llm-pi-ai',
+      baseURL: 'http://127.0.0.1:11434/v1',
+      api: 'openai-completions',
+      apiKey: 'ollama-secret',
+    })
+    expect(mutate).not.toHaveBeenCalled()
+    expect(set).not.toHaveBeenCalled()
+
+    fireEvent.click(within(picker).getByRole('button', { name: en.fetchAdopt }))
+    fireEvent.click(screen.getByRole('button', { name: en.connect }))
+
+    await waitFor(() => { expect(mutate).toHaveBeenCalledTimes(2) })
+    expect(set).toHaveBeenCalledExactlyOnceWith('OLLAMA_LOCAL_API_KEY', 'ollama-secret')
+    const first = firstMutate(mutate)
+    expect(first.ops).toEqual([{
+      op: 'set',
+      path: ['providers', 'ollama-local'],
+      value: expect.objectContaining({
+        enabled: false,
+        localPreset: 'ollama',
+        api: 'openai-completions',
+        baseURL: 'http://127.0.0.1:11434/v1',
+        apiKeyEnv: 'OLLAMA_LOCAL_API_KEY',
+        models: [{ id: 'qwen3.8:27b', name: 'Qwen 3.8 27B' }],
+      }),
+    }])
+    expect((mutate.mock.calls[1] as [string, MutateCall['ops'], number])[1]).toEqual([{
+      op: 'set', path: ['providers', 'ollama-local', 'enabled'], value: true,
+    }])
+  })
+
+  it('turns a local route Off without deleting its profile and cancels an active search', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof ok<LlmDiscoveredModel[]>>>()
+    let probeSignal: AbortSignal | undefined
+    const discover = vi.fn((_settingsNs: string, _request: LlmModelDiscoveryRequest, signal?: AbortSignal) => {
+      probeSignal = signal
+      return pending.promise
+    })
+    const { mutate, set, face } = await mountSection({
+      discover,
+      providers: {
+        'ollama-local': {
+          apiKeyEnv: 'OLLAMA_LOCAL_API_KEY',
+          api: 'openai-completions',
+          baseURL: 'http://127.0.0.1:11434/v1',
+          models: [{ id: 'qwen3.8:27b' }],
+          enabled: true,
+          localPreset: 'ollama',
+        },
+      },
+    })
+    openEditor('ollama-local')
+
+    fireEvent.click(screen.getByRole('button', { name: en.localSearch }))
+    await waitFor(() => { expect(probeSignal).toBeDefined() })
+    fireEvent.click(screen.getByRole('button', { name: en.localDisable }))
+
+    await waitFor(() => { expect(probeSignal?.aborted).toBe(true) })
+    await waitFor(() => { expect(mutate).toHaveBeenCalledTimes(1) })
+    expect(firstMutate(mutate).ops).toEqual([{
+      op: 'set', path: ['providers', 'ollama-local', 'enabled'], value: false,
+    }])
+    expect(set).not.toHaveBeenCalled()
+    expect(face.credentials.unset).not.toHaveBeenCalled()
+
+    await act(async () => { pending.resolve(ok([{ id: 'late-model' }])) })
+    expect(screen.queryByRole('dialog', { name: en.fetchTitle })).toBeNull()
+  })
 })
 
 describe('provider rows', () => {
@@ -1291,6 +1402,7 @@ describe('hand-declared providers', () => {
         op: 'set',
         path: ['providers', 'acme-gateway'],
         value: {
+          enabled: true,
           displayName: 'Acme Gateway',
           apiKeyEnv: 'ACME_GATEWAY_API_KEY',
           api: 'openai-completions',
@@ -2046,6 +2158,7 @@ describe('hand-declared providers', () => {
     // keeps its provider-native auth path instead of resolving a reference
     // nothing ever sets. The with-key case is covered above.
     expect(firstMutate(mutate).ops[0]?.value).toEqual({
+      enabled: true,
       api: 'anthropic-messages',
       baseURL: 'https://acme.test/anthropic',
       models: [{ id: 'm' }],
@@ -2328,7 +2441,7 @@ describe('API key field', () => {
     // a round trip to be told what the field already says.
     expect(buttonNamed(en.fetchModels).disabled).toBe(true)
     expect(buttonNamed(en.fetchModels).title).toBe(en.keyIllegalCharacters)
-    expect(discover).toHaveBeenCalledExactlyOnceWith('llm-pi-ai', { provider: 'openai' })
+    expect(discover).toHaveBeenCalledExactlyOnceWith('llm-pi-ai', { provider: 'openai' }, expect.any(AbortSignal))
   })
 
   it('carries the trimmed key into an interrogation, not the padded draft', async () => {

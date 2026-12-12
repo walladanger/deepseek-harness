@@ -32,6 +32,7 @@ interface ListingServer {
  */
 async function listingServer(behavior: {
   status?: number
+  redirectTo?: string
   body?: string
   chunks?: string[]
   holdOpenMs?: number
@@ -41,6 +42,11 @@ async function listingServer(behavior: {
   const server = createServer((request: IncomingMessage, response: ServerResponse) => {
     paths.push(request.url ?? '')
     headers.push(request.headers)
+    if (behavior.redirectTo !== undefined) {
+      response.writeHead(302, { location: behavior.redirectTo })
+      response.end()
+      return
+    }
     if (behavior.chunks !== undefined) {
       // No declared length: the ceiling has to hold on what is read.
       response.writeHead(behavior.status ?? 200, { 'content-type': 'application/json' })
@@ -115,6 +121,29 @@ describe('catalog-route model discovery', () => {
 })
 
 describe('draft-provider model discovery', () => {
+  it('keeps an Off Local Inference profile editable while excluding it from request routes', async () => {
+    const server = await listingServer({ body: JSON.stringify({ data: [{ id: 'qwen' }] }) })
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmPiAi, {
+      providers: {
+        'ollama-local': {
+          enabled: false,
+          localPreset: 'ollama',
+          api: 'openai-completions',
+          baseURL: server.url,
+          models: [{ id: 'qwen' }],
+        },
+      },
+    })
+
+    expect((await ctx.llm.listProviders()).map(provider => provider.id)).not.toContain('ollama-local')
+    expect((await ctx.llm.listConfigurableProviders()).map(provider => provider.provider)).toContain('ollama-local')
+    await expect(ctx.llm.discoverModels('llm-pi-ai', { provider: 'ollama-local', baseURL: server.url }))
+      .resolves.toMatchObject([{ id: 'qwen' }])
+    expect(server.paths).toEqual(['/models'])
+  })
+
   it('reads an OpenAI-compatible listing and keeps the capacities it discloses', async () => {
     const server = await listingServer({
       body: JSON.stringify({
@@ -380,7 +409,11 @@ describe('draft-provider model discovery', () => {
     for (const status of [401, 403]) {
       const refused = await listingServer({ status, body: '{"error":"nope"}' })
       await expect(ctx.llm.discoverModels('llm-pi-ai', { baseURL: refused.url, apiKey: 'wrong' }))
-        .rejects.toThrow(new RegExp(`answered ${status}; check the API key`))
+        .rejects.toMatchObject({
+          code: 'AUTH',
+          failure: { code: 'AUTH', status },
+          message: expect.stringContaining(`answered ${status}; check the API key`),
+        })
     }
 
     // A server fault is not a credential problem, so it must not send the user
@@ -388,6 +421,54 @@ describe('draft-provider model discovery', () => {
     const broken = await listingServer({ status: 500, body: '{"error":"boom"}' })
     await expect(ctx.llm.discoverModels('llm-pi-ai', { baseURL: broken.url, apiKey: 'fine' }))
       .rejects.toThrow(/answered 500$/)
+  })
+
+  it('does not reuse stored keys or headers after the draft endpoint changes origin', async () => {
+    const storedEndpoint = await listingServer({ body: JSON.stringify({ data: [{ id: 'm' }] }) })
+    const changedEndpoint = await listingServer({ body: JSON.stringify({ data: [{ id: 'm' }] }) })
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    process.env['LOCAL_DISCOVERY_KEY'] = 'stored-key'
+    touchedEnv.push('LOCAL_DISCOVERY_KEY')
+    await ctx.plugin(LlmPiAi, {
+      providers: {
+        'acme-gateway': {
+          apiKeyEnv: 'LOCAL_DISCOVERY_KEY',
+          api: 'openai-completions',
+          baseURL: storedEndpoint.url,
+          headers: { 'X-Company-Code': 'private-tenant' },
+          models: [{ id: 'm' }],
+        },
+      },
+    })
+
+    await ctx.llm.discoverModels('llm-pi-ai', { provider: 'acme-gateway', baseURL: storedEndpoint.url })
+    await ctx.llm.discoverModels('llm-pi-ai', { provider: 'acme-gateway', baseURL: changedEndpoint.url })
+    await ctx.llm.discoverModels('llm-pi-ai', {
+      provider: 'acme-gateway',
+      baseURL: changedEndpoint.url,
+      apiKey: 'explicit-draft-key',
+    })
+
+    expect(storedEndpoint.headers[0]?.authorization).toBe('Bearer stored-key')
+    expect(storedEndpoint.headers[0]?.['x-company-code']).toBe('private-tenant')
+    expect(changedEndpoint.headers.map(headers => headers.authorization))
+      .toEqual([undefined, 'Bearer explicit-draft-key'])
+    expect(changedEndpoint.headers.map(headers => headers['x-company-code']))
+      .toEqual([undefined, undefined])
+  })
+
+  it('rejects endpoint URL credentials and does not follow redirects', async () => {
+    const ctx = await harness()
+    const destination = await listingServer({ body: JSON.stringify({ data: [{ id: 'm' }] }) })
+    const redirect = await listingServer({ redirectTo: destination.url })
+
+    await expect(ctx.llm.discoverModels('llm-pi-ai', {
+      baseURL: 'http://user:password@127.0.0.1:11434/v1',
+    })).rejects.toThrow(/must not include a username or password/)
+    await expect(ctx.llm.discoverModels('llm-pi-ai', { baseURL: redirect.url }))
+      .rejects.toThrow(/redirected; model discovery does not follow redirects/)
+    expect(destination.paths).toEqual([])
   })
 
   it('reports a reply that is not a model listing', async () => {

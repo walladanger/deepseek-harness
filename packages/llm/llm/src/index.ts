@@ -619,7 +619,8 @@ export class LlmRuntime extends TypertRemoteService {
    * @param request - endpoint, protocol, and one-shot credential to use.
    * @param signal - caller cancellation supplied by the Remote carrier.
    * @returns advertised models in endpoint order.
-   * @throws RemoteError with `llm/model-discovery-rejected` when discovery refuses or fails.
+   * @throws `RemoteError` with `llm/model-discovery-rejected` when discovery refuses or fails.
+   * Its details retain the stable LLM failure code and endpoint HTTP status when available.
    */
   @Remote('discoverModels')
   async remoteDiscoverModels(
@@ -636,6 +637,12 @@ export class LlmRuntime extends TypertRemoteService {
         {
           settingsNs,
           ...request.baseURL === undefined ? {} : { baseURL: request.baseURL },
+          ...(error instanceof LlmError
+            ? { discoveryFailure: {
+              code: error.failure.code,
+              ...error.failure.status === undefined ? {} : { status: error.failure.status },
+            } }
+            : {}),
         },
         { cause: error },
       )

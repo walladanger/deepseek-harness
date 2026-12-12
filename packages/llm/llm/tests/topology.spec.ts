@@ -260,7 +260,7 @@ describe('model discovery registry', () => {
         { id: 'keep' },
         { id: 'bare' },
       ])
-      .mockRejectedValueOnce(new Error('endpoint offline'))
+      .mockRejectedValueOnce(new LlmError('endpoint offline', 'AUTH', { status: 401 }))
       .mockRejectedValueOnce('provider refused')
     ctx.llm.registerModelDiscovery('llm-example', discover)
     const signal = new AbortController().signal
@@ -286,7 +286,11 @@ describe('model discovery registry', () => {
     )).rejects.toMatchObject({
       code: 'llm/model-discovery-rejected',
       message: 'endpoint offline',
-      details: { settingsNs: 'llm-example', baseURL: 'https://gateway.example/v1' },
+      details: {
+        settingsNs: 'llm-example',
+        baseURL: 'https://gateway.example/v1',
+        discoveryFailure: { code: 'AUTH', status: 401 },
+      },
     })
     await expect(ctx.llm.remoteDiscoverModels(
       'llm-example',

@@ -6,20 +6,30 @@ import { expect } from 'vitest'
  * Verify expanded identity fields, capacity fields and input types across viewport and row-width boundaries.
  * @param page - page with an explicit viewport, restored even when an assertion fails.
  * @param editor - expanded model editor containing the first model's identity, capacity and input-type fields.
+ * @param locale - locale used by the editor labels.
  * @returns after checking all widths and restoring the caller's size.
  */
-export async function assertModelInputLayout(page: Page, editor: Locator): Promise<void> {
+export async function assertModelInputLayout(page: Page, editor: Locator, locale: 'en' | 'zh'): Promise<void> {
   const original = page.viewportSize()
   if (original === null) throw new Error('Model input layout checks require an explicit viewport')
   const drawerCount = await page.locator('[data-sidebar-drawer]').count()
   const entry = editor.locator('[data-row-key]').first()
   const originalStyle = await entry.getAttribute('style')
+  const labels = locale === 'en'
+    ? {
+      id: 'Model ID 1', name: 'Display name 1', context: 'Context window 1',
+      output: 'Max output tokens 1', types: 'Input types 1', models: 'Models',
+    }
+    : {
+      id: '模型 ID 1', name: '显示名称 1', context: '上下文窗口 1',
+      output: '最大输出 token 数 1', types: '输入类型 1', models: '模型',
+    }
   const check = async (): Promise<void> => {
-    const id = await editor.getByLabel('模型 ID 1', { exact: true }).boundingBox()
-    const name = await editor.getByRole('textbox', { name: '显示名称 1', exact: true }).boundingBox()
-    const context = await editor.getByLabel('上下文窗口 1', { exact: true }).boundingBox()
-    const output = await editor.getByLabel('最大输出 token 数 1', { exact: true }).boundingBox()
-    const types = await editor.getByRole('group', { name: '输入类型 1' }).boundingBox()
+    const id = await editor.getByLabel(labels.id, { exact: true }).boundingBox()
+    const name = await editor.getByRole('textbox', { name: labels.name, exact: true }).boundingBox()
+    const context = await editor.getByLabel(labels.context, { exact: true }).boundingBox()
+    const output = await editor.getByLabel(labels.output, { exact: true }).boundingBox()
+    const types = await editor.getByRole('group', { name: labels.types }).boundingBox()
     if (id === null || name === null || context === null || output === null || types === null) {
       throw new Error('Expanded model fields are not visible')
     }
@@ -48,7 +58,7 @@ export async function assertModelInputLayout(page: Page, editor: Locator): Promi
       expect(Math.abs(id.y - name.y)).toBeLessThan(1)
       expect(name.x).toBeGreaterThanOrEqual(id.x + id.width)
     }
-    const overflowing = await editor.getByRole('region', { name: '模型', exact: true }).evaluate((region) => {
+    const overflowing = await editor.getByRole('region', { name: labels.models, exact: true }).evaluate((region) => {
       const widths = []
       for (let element: Element | null = region; element !== null; element = element.parentElement) {
         if (element === region || /auto|scroll/.test(getComputedStyle(element).overflowY)) {

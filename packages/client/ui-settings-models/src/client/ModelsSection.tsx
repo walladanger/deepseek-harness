@@ -108,6 +108,73 @@ interface AddableRow {
   namespace: SettingsNamespaceView
 }
 
+/** One named Local Inference setup offered before any settings are written. */
+interface LocalPreset {
+  route: string
+  displayName: string
+  baseURL: string
+  api: string
+  localPreset: string
+  alternateBaseURL?: string
+}
+
+/** The three stock loopback endpoints shown on first use. */
+const LOCAL_PRESETS: readonly LocalPreset[] = [
+  { route: 'ollama-local', displayName: 'Ollama', baseURL: 'http://127.0.0.1:11434/v1', api: 'openai-completions', localPreset: 'ollama' },
+  { route: 'lm-studio-local', displayName: 'LM Studio', baseURL: 'http://127.0.0.1:1234/v1', api: 'openai-completions', localPreset: 'lm-studio' },
+  {
+    route: 'llama-cpp-local',
+    displayName: 'llama.cpp',
+    baseURL: 'http://127.0.0.1:9931/v1',
+    api: 'openai-completions',
+    localPreset: 'llama-cpp',
+    alternateBaseURL: 'http://127.0.0.1:8080/v1',
+  },
+]
+
+/** Optional Local AI Launcher override with its conventional route alias. */
+const LOCAL_AI_LAUNCHER: LocalPreset = {
+  route: 'local-coder',
+  displayName: 'Local AI Launcher',
+  baseURL: 'http://127.0.0.1:8787/v1',
+  api: 'openai-completions',
+  localPreset: 'local-ai-launcher',
+}
+
+/** Read one profile field from the namespace value the Host returned. */
+function profileField(
+  row: ProviderRow,
+  namespaces: ReadonlyMap<string, SettingsNamespaceView>,
+  schema: SettingsSchemaOperations,
+  field: string,
+): unknown {
+  const namespace = namespaces.get(row.entry.settingsNs)
+  if (namespace === undefined) return undefined
+  return schema.getPath(namespace.value, [...row.entry.settingsPath, field])
+}
+
+/** Whether one row is a persisted Local Inference route. */
+function localPresetOf(
+  row: ProviderRow,
+  namespaces: ReadonlyMap<string, SettingsNamespaceView>,
+  schema: SettingsSchemaOperations,
+): string | undefined {
+  const value = profileField(row, namespaces, schema, 'localPreset')
+  return typeof value === 'string' ? value : undefined
+}
+
+/** Compare editable endpoints for an explicit preset adoption without accepting URL credentials. */
+function endpointIdentity(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  try {
+    const url = new URL(value)
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username.length > 0 || url.password.length > 0) return undefined
+    return `${url.origin}${url.pathname.replace(/\/+$/, '')}${url.search}`
+  } catch {
+    return undefined
+  }
+}
+
 /** The catalog draft the add card shows: its editor target and the namespace that takes the write. */
 interface CatalogDraft {
   target: EditorTarget
@@ -117,7 +184,7 @@ interface CatalogDraft {
 /** Values that vary around the shared provider-editor rendering. */
 interface ProviderEditorRenderProps extends Pick<
   ProviderEditorProps,
-  'namespace' | 'schema' | 'operations' | 't' | 'readOnly' | 'onClose' | 'hideTitle'
+  'namespace' | 'schema' | 'operations' | 't' | 'readOnly' | 'onClose' | 'hideTitle' | 'routeEnabled'
 > {
   target: EditorTarget
   row: ProviderRow
@@ -275,6 +342,13 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
   /** Whether each add panel has a write or an interrogation in flight. */
   const [catalogBusy, setCatalogBusy] = useState(false)
   const [customBusy, setCustomBusy] = useState(false)
+  const [launcherOpen, setLauncherOpen] = useState(false)
+  const [localActionBusy, setLocalActionBusy] = useState<string | undefined>(undefined)
+  const [localRouteTransition, setLocalRouteTransition] = useState<{ provider: string; enabled: boolean } | undefined>(undefined)
+  const [localActionFailure, setLocalActionFailure] = useState<{ provider: string; message: string } | undefined>(undefined)
+  const [openLocalPresets, setOpenLocalPresets] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
   /** Base of the add card's tab and panel ids. */
   const addId = useId()
   const [deleteTarget, setDeleteTarget] = useState<EditorTarget | undefined>(undefined)
@@ -343,6 +417,63 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
       .finally(() => { setDeleting(false) })
   }
 
+  const setLocalRouteEnabled = async (row: ProviderRow, enabled: boolean): Promise<void> => {
+    const namespace = state.namespaces.get(row.entry.settingsNs)
+    if (namespace === undefined || localActionBusy !== undefined) return
+    setLocalActionBusy(row.entry.provider)
+    setLocalRouteTransition({ provider: row.entry.provider, enabled })
+    setLocalActionFailure(undefined)
+    try {
+      const written = await operations.writeSettings(
+        row.entry.settingsNs,
+        [{ op: 'set', path: [...row.entry.settingsPath, 'enabled'], value: enabled }],
+        namespace.revision,
+      )
+      if (written.kind !== 'written') {
+        setLocalActionFailure({
+          provider: row.entry.provider,
+          message: written.kind === 'conflict' ? t('conflict') : written.message,
+        })
+        return
+      }
+      await controller.load()
+    } catch (error: unknown) {
+      setLocalActionFailure({
+        provider: row.entry.provider,
+        message: error instanceof Error ? error.message : String(error),
+      })
+    } finally {
+      setLocalActionBusy(undefined)
+      setLocalRouteTransition(undefined)
+    }
+  }
+
+  const adoptLocalProfile = async (row: ProviderRow, preset: LocalPreset): Promise<void> => {
+    const namespace = state.namespaces.get(row.entry.settingsNs)
+    if (namespace === undefined || localActionBusy !== undefined) return
+    setLocalActionBusy(row.entry.provider)
+    setLocalActionFailure(undefined)
+    try {
+      const path = row.entry.settingsPath
+      const written = await operations.writeSettings(row.entry.settingsNs, [
+        { op: 'set', path: [...path, 'localPreset'], value: preset.localPreset },
+        { op: 'set', path: [...path, 'enabled'], value: true },
+      ], namespace.revision)
+      if (written.kind !== 'written') {
+        setLocalActionFailure({
+          provider: row.entry.provider,
+          message: written.kind === 'conflict' ? t('conflict') : written.message,
+        })
+        return
+      }
+      await controller.load()
+    } catch (error: unknown) {
+      setLocalActionFailure({ provider: row.entry.provider, message: error instanceof Error ? error.message : String(error) })
+    } finally {
+      setLocalActionBusy(undefined)
+    }
+  }
+
   if (state.status === 'idle') void controller.load()
   if (state.status === 'error') {
     /* v8 ignore next -- an error status always carries text; the fallback satisfies the nullable type */
@@ -380,6 +511,21 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
   // step: whether the user already has a provider to talk to.
   const anyUsable = state.rows.some(providerUsable)
   const configured = state.rows.filter(row => row.configured)
+  const localPresetIds = new Set(
+    state.rows
+      .map(row => localPresetOf(row, state.namespaces, schema))
+      .filter((value): value is string => value !== undefined),
+  )
+  const localPresetsToAdd = LOCAL_PRESETS.filter(preset => !localPresetIds.has(preset.localPreset))
+  const launcherConfigured = localPresetIds.has(LOCAL_AI_LAUNCHER.localPreset)
+  const localAdoptions = (preset: LocalPreset): ProviderRow[] => {
+    const endpoint = endpointIdentity(preset.baseURL)
+    return state.rows.filter(row => row.configured
+      && localPresetOf(row, state.namespaces, schema) === undefined
+      && profileField(row, state.namespaces, schema, 'api') === preset.api
+      && endpoint !== undefined
+      && endpointIdentity(profileField(row, state.namespaces, schema, 'baseURL')) === endpoint)
+  }
   const configurable = state.rows.filter(row => state.namespaces.has(row.entry.settingsNs))
   const addable: AddableRow[] = state.rows.flatMap((row) => {
     const namespace = state.namespaces.get(row.entry.settingsNs)
@@ -439,9 +585,109 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
           </p>
         )}
       <ul className={styles['rows']}>
+        {piAi !== undefined && protocols.includes('openai-completions')
+          ? localPresetsToAdd.map(preset => (
+            <li key={preset.localPreset} className={styles['setupCard']}>
+              <div className={styles['rowHead']}>
+                <span className={styles['rowIdentity']}>
+                  <span className={styles['rowName']}>{preset.displayName}</span>
+                  <span className={styles['rowTag']}>{t('localRouteOff')}</span>
+                </span>
+                <span className={styles['accountStatus']} aria-live="polite">{t('localServerNotChecked')}</span>
+              </div>
+              {localAdoptions(preset).map(row => (
+                <button
+                  key={row.entry.provider}
+                  type="button"
+                  className={styles['secondaryButton']}
+                  disabled={!state.writable || state.status !== 'ready' || localActionBusy !== undefined}
+                  onClick={() => { void adoptLocalProfile(row, preset) }}
+                >
+                  {localActionBusy === row.entry.provider
+                    ? t('applying')
+                    : t('localAdoptProvider').replace('{provider}', () => row.entry.displayName)}
+                </button>
+              ))}
+              {localAdoptions(preset).some(row => row.entry.provider === preset.route)
+                ? null
+                : openLocalPresets.has(preset.localPreset)
+                  ? (
+                    <CustomProviderCard
+                      key={`${preset.localPreset}-form`}
+                      preset={preset}
+                      taken={state.rows.map(row => row.entry.provider)}
+                      protocols={protocols}
+                      reasoningLevels={reasoningLevels}
+                      revision={piAi.revision}
+                      operations={operations}
+                      t={t}
+                      readOnly={!state.writable}
+                      onClose={(changed) => {
+                        if (changed) void controller.load()
+                        else setOpenLocalPresets(previous => new Set([...previous].filter(id => id !== preset.localPreset)))
+                      }}
+                    />
+                  )
+                  : (
+                    <button
+                      type="button"
+                      className={styles['secondaryButton']}
+                      disabled={!state.writable || state.status !== 'ready'}
+                      onClick={() => { setOpenLocalPresets(previous => new Set([...previous, preset.localPreset])) }}
+                    >
+                      {t('localConfigure').replace('{provider}', () => preset.displayName)}
+                    </button>
+                  )}
+            </li>
+          ))
+          : null}
+        {launcherOpen && !launcherConfigured && piAi !== undefined && protocols.includes('openai-completions')
+          ? (
+            <li key={LOCAL_AI_LAUNCHER.localPreset} className={styles['setupCard']}>
+              <div className={styles['rowHead']}>
+                <span className={styles['rowIdentity']}>
+                  <span className={styles['rowName']}>{LOCAL_AI_LAUNCHER.displayName}</span>
+                  <span className={styles['rowTag']}>{t('localRouteOff')}</span>
+                </span>
+                <span className={styles['accountStatus']} aria-live="polite">{t('localServerNotChecked')}</span>
+              </div>
+              {localAdoptions(LOCAL_AI_LAUNCHER).map(row => (
+                <button
+                  key={row.entry.provider}
+                  type="button"
+                  className={styles['secondaryButton']}
+                  disabled={!state.writable || state.status !== 'ready' || localActionBusy !== undefined}
+                  onClick={() => { void adoptLocalProfile(row, LOCAL_AI_LAUNCHER) }}
+                >
+                  {localActionBusy === row.entry.provider
+                    ? t('applying')
+                    : t('localAdoptProvider').replace('{provider}', () => row.entry.displayName)}
+                </button>
+              ))}
+              {localAdoptions(LOCAL_AI_LAUNCHER).some(row => row.entry.provider === LOCAL_AI_LAUNCHER.route)
+                ? null
+                : <CustomProviderCard
+                  preset={LOCAL_AI_LAUNCHER}
+                  taken={state.rows.map(row => row.entry.provider)}
+                  protocols={protocols}
+                  reasoningLevels={reasoningLevels}
+                  revision={piAi.revision}
+                  operations={operations}
+                  t={t}
+                  readOnly={!state.writable}
+                  onClose={(changed) => {
+                    setLauncherOpen(false)
+                    if (changed) void controller.load()
+                  }}
+                />}
+            </li>
+          )
+          : null}
         {configured.map((row) => {
           const target = targetOf(row)
           const namespace = state.namespaces.get(target.settingsNs)
+          const localPreset = localPresetOf(row, state.namespaces, schema)
+          const localEnabled = profileField(row, state.namespaces, schema, 'enabled') !== false
           /* v8 ignore next -- the join marks a row configured only when its namespace resolved */
           if (namespace === undefined) return null
           const error = row.entry.error === undefined
@@ -500,6 +746,9 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                       </span>
                     )
                     : null}
+                  {localPreset === undefined
+                    ? null
+                    : <span className={styles['rowTag']}>{t(localEnabled ? 'localRouteOn' : 'localRouteOff')}</span>}
                   {credentialConfigured
                     ? (
                       <span
@@ -561,9 +810,26 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                       </button>
                     )
                     : null}
+                  {localPreset === undefined
+                    ? null
+                    : (
+                      <button
+                        type="button"
+                        className={styles['secondaryButton']}
+                        disabled={!state.writable || state.status !== 'ready' || localActionBusy !== undefined}
+                        onClick={() => { void setLocalRouteEnabled(row, !localEnabled) }}
+                      >
+                        {localActionBusy === row.entry.provider
+                          ? t('applying')
+                          : t(localEnabled ? 'localDisable' : 'localEnable')}
+                      </button>
+                    )}
                 </span>
               </div>
               {error}
+              {localActionFailure?.provider === row.entry.provider
+                ? <p role="alert" className={styles['error']}>{localActionFailure.message}</p>
+                : null}
               {renderSlot(
                 'settings.models.provider-card',
                 { provider: row.entry, configured: row.configured, keyConfigured: keyConfiguredOf(row) },
@@ -584,6 +850,8 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                   t,
                   hideTitle: true,
                   readOnly: !state.writable,
+                  routeEnabled: localEnabled
+                    && !(localRouteTransition?.provider === row.entry.provider && !localRouteTransition.enabled),
                   onClose: (changed) => { closeEditor(changed, target) },
                 })
                 : null}
@@ -739,6 +1007,18 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                   <IconPlusOutlineRegular size={14} />
                   {t('add')}
                 </button>
+                {!launcherConfigured && !launcherOpen && piAi !== undefined && protocols.includes('openai-completions')
+                  ? (
+                    <button
+                      type="button"
+                      className={styles['secondaryButton']}
+                      disabled={!state.writable || state.status !== 'ready'}
+                      onClick={() => { setLauncherOpen(true) }}
+                    >
+                      {t('localAddLauncher')}
+                    </button>
+                  )
+                  : null}
               </div>
             )
             : null}

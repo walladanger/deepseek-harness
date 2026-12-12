@@ -399,6 +399,24 @@ describe('hand-declared providers', () => {
     expect(server.requests).toHaveLength(0)
   })
 
+  it('uses a non-secret key for an unauthenticated Local Inference route', async () => {
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = await harness({
+      providers: {
+        'ollama-local': {
+          localPreset: 'ollama',
+          api: 'openai-completions',
+          baseURL: `${server.url}/v1`,
+          models: [{ id: 'qwen3', contextWindow: 32_768, maxTokens: 2048 }],
+        },
+      },
+    })
+
+    const result = await assemble(ctx, { provider: 'ollama-local', model: 'qwen3', messages: [] })
+    expect(result.finish).toEqual({ kind: 'stop' })
+    expect(server.headers[0]?.authorization).toBe('Bearer local')
+  })
+
   it('authenticates an unauthenticated route through a configured header', async () => {
     const server = await mockServer([{ events: textEvents }])
     const ctx = await harness({

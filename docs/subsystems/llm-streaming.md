@@ -1121,7 +1121,8 @@ async discoverModels( settingsNs: string, request: LlmModelDiscoveryRequest, sig
  * @param request - endpoint, protocol, and one-shot credential to use.
  * @param signal - caller cancellation supplied by the Remote carrier.
  * @returns advertised models in endpoint order.
- * @throws RemoteError with `llm/model-discovery-rejected` when discovery refuses or fails.
+ * @throws `RemoteError` with `llm/model-discovery-rejected` when discovery refuses or fails.
+ * Its details retain the stable LLM failure code and endpoint HTTP status when available.
  */
 @Remote('discoverModels') async remoteDiscoverModels( settingsNs: string, request: LlmModelDiscoveryRequest, signal: AbortSignal, ): Promise<LlmDiscoveredModel[]>
 
