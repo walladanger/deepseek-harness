@@ -7,7 +7,7 @@ import type { IpcMainInvokeEvent } from 'electron'
 import { join } from 'node:path'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import type { MenuItemConstructorOptions, MessageBoxOptions } from 'electron'
+import type { BrowserWindowConstructorOptions, MenuItemConstructorOptions, MessageBoxOptions } from 'electron'
 import { DESKTOP_IPC, type DesktopUpdateState } from '../src/ipc.ts'
 import { WELCOME_IPC } from '../src/welcome-api.ts'
 import { MANDATORY_IPC } from '../src/mandatory-update-ipc.ts'
@@ -93,7 +93,7 @@ const harness = await vi.hoisted(async () => {
     readonly contentView = { addChildView: vi.fn(), removeChildView: vi.fn() }
     readonly urls: string[] = []
     readonly webContents = Object.assign(new EventEmitter(), {
-      id: 42,
+      id: 42 + windows.length,
       setWindowOpenHandler: vi.fn(),
       insertCSS: vi.fn(async () => 'blur'),
       removeInsertedCSS: vi.fn(async () => {}),
@@ -122,7 +122,7 @@ const harness = await vi.hoisted(async () => {
     readonly setTitleBarOverlay = vi.fn()
     readonly setVibrancy = vi.fn()
     readonly setBackgroundColor = vi.fn()
-    constructor(readonly options: { show: boolean; modal?: boolean }) {
+    constructor(readonly options: BrowserWindowConstructorOptions) {
       super(); if (windowFailure !== undefined) throw windowFailure; windows.push(this)
     }
     isDestroyed() { return this.destroyed }
@@ -882,7 +882,7 @@ describe('desktop main startup', () => {
     const menu = applicationMenuItems()
     const visible = menu.filter(item => item.visible !== false)
     expect(visible.map(item => item.role === 'quit' ? 'quit' : item.label ?? item.type)).toEqual([
-      messages.aboutMenu, 'separator', messages.settingsMenu, 'separator', messages.checkUpdatesMenu,
+      messages.aboutMenu, 'separator', messages.settingsMenu, messages.agentControlCenter, 'separator', messages.checkUpdatesMenu,
       ...platform === 'linux' ? [] : [messages.cliCommandMenu],
       'separator', ...packaged ? [] : [messages.reloadPageMenu, messages.restartAppHostMenu],
       messages.toggleDevToolsMenu, 'separator',
@@ -1452,7 +1452,7 @@ describe('desktop main startup', () => {
     expect(() => handler(event, 'application', NaN, 34)).toThrow('invalid popup request')
     const application = handler(event, 'application', 48, 34)
     expect(harness.menu.buildFromTemplate.mock.lastCall![0].map(item => item.label ?? item.type)).toEqual([
-      '关于 DeepSeek Harness', 'separator', '设置…', 'separator', '检查更新…', '管理 dsh 命令…', 'separator', zh.toggleDevToolsMenu, 'separator', '退出',
+      '关于 DeepSeek Harness', 'separator', '设置…', zh.agentControlCenter, 'separator', '检查更新…', '管理 dsh 命令…', 'separator', zh.toggleDevToolsMenu, 'separator', '退出',
     ])
     expect(harness.popup.mock.lastCall![0]).toMatchObject({ window, x: 48, y: 34 })
     expect(harness.popup.mock.lastCall![0].callback).toBeTypeOf('function')
@@ -1500,8 +1500,8 @@ describe('desktop main startup', () => {
       : undefined)
     const application = template[0]!.submenu as MenuItemConstructorOptions[]
     expect(application.filter(item => item.visible !== false).map(describeItem)).toEqual(platform === 'darwin'
-      ? ['about', 'separator', en.settingsMenu, 'separator', en.checkUpdatesMenu, en.cliCommandMenu, 'separator', 'toggleDevTools', 'separator', 'hide', 'hideOthers', 'unhide', 'separator', 'quit']
-      : ['about', 'separator', en.settingsMenu, 'separator', en.checkUpdatesMenu, 'separator', 'toggleDevTools', 'separator', 'quit'])
+      ? ['about', 'separator', en.settingsMenu, en.agentControlCenter, 'separator', en.checkUpdatesMenu, en.cliCommandMenu, 'separator', 'toggleDevTools', 'separator', 'hide', 'hideOthers', 'unhide', 'separator', 'quit']
+      : ['about', 'separator', en.settingsMenu, en.agentControlCenter, 'separator', en.checkUpdatesMenu, 'separator', 'toggleDevTools', 'separator', 'quit'])
     expect(harness.menu.setApplicationMenu).toHaveBeenCalledOnce()
   })
 
@@ -1586,6 +1586,68 @@ describe('desktop main startup', () => {
     await invoke(DESKTOP_IPC.updatesOpen, 'app')
     await harness.policyBlocked.promise
     expect(settingsItem().enabled).toBe(false)
+  })
+
+  it('opens one Control Center on the existing Host and withdraws its transport when closed', async () => {
+    await import('../src/main.ts')
+    await harness.preparing.promise
+    const controlCenterItem = () => applicationMenuItems().find(item => item.label === en.agentControlCenter)!
+    expect(controlCenterItem().enabled).toBe(false)
+    ;(controlCenterItem().click as () => void)()
+    expect(harness.windows).toHaveLength(1)
+
+    harness.prepared.resolve()
+    await harness.hostStarted.promise
+    const host = harness.hosts[0]!
+    host.ready.resolve()
+    const boot = await invoke(DESKTOP_IPC.boot)
+    expect(controlCenterItem().enabled).toBe(true)
+    ;(controlCenterItem().click as () => void)()
+    const control = harness.windows[1]!
+    await control.shown.promise
+    expect(control.urls).toEqual(['dsh-app://app/?view=agent-control-center'])
+    expect(control.options).toMatchObject({ title: en.agentControlCenter, webPreferences: {
+      sandbox: true, contextIsolation: true, nodeIntegration: false,
+    } })
+    expect(control.options.webPreferences?.preload).toMatch(/preload-control-center\.cjs$/u)
+    ;(controlCenterItem().click as () => void)()
+    expect(control.focus).toHaveBeenCalledOnce()
+    expect(harness.windows).toHaveLength(2)
+    expect(harness.hosts).toHaveLength(1)
+
+    const sender = control.webContents
+    const event = { sender, senderFrame: sender.mainFrame }
+    const controlBoot = harness.handlers.get(DESKTOP_IPC.boot)!
+    await expect(controlBoot(event)).resolves.toEqual(boot)
+    await expect(controlBoot({ ...event, senderFrame: { ...sender.mainFrame } })).rejects.toThrow('unowned frame')
+    expect(() => harness.handlers.get(DESKTOP_IPC.updatesStatus)!(event)).toThrow('unowned renderer')
+
+    const attachHeaders = harness.socketHeaders.mock.calls[0]![1] as (
+      request: { url: string; webContentsId: number; requestHeaders: Record<string, string> }, callback: (result: unknown) => void,
+    ) => void
+    const socket = { url: 'ws://127.0.0.1:3080/api/remote.mux', webContentsId: sender.id, requestHeaders: { Origin: 'dsh-app://app' } }
+    const callback = vi.fn()
+    attachHeaders(socket, callback)
+    expect(callback).toHaveBeenLastCalledWith({ requestHeaders: { origin: 'http://127.0.0.1:3080',
+      cookie: 'dsh-desktop-session=test-private', 'sec-fetch-site': 'same-origin' } })
+    control.close()
+    attachHeaders(socket, callback)
+    expect(callback).toHaveBeenLastCalledWith({})
+    await expect(controlBoot(event)).rejects.toThrow('unowned frame')
+    expect(host.stop).not.toHaveBeenCalled()
+    expect(harness.windows[0]!.isDestroyed()).toBe(false)
+
+    ;(controlCenterItem().click as () => void)()
+    const reopened = harness.windows[2]!
+    await reopened.shown.promise
+    harness.handlers.get(DESKTOP_IPC.bootFailed)!({
+      sender: reopened.webContents, senderFrame: reopened.webContents.mainFrame,
+    }, 'test secondary boot error')
+    expect(reopened.isDestroyed()).toBe(true)
+    expect(harness.dialog.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({
+      title: en.agentControlCenter, message: en.agentControlCenterFailed,
+    }))
+    expect(host.stop).not.toHaveBeenCalled()
   })
 
   it.each(['http:', 'https:'] as const)('passes the %s Host cookie explicitly and attaches socket credentials only to the owned application origin and window', async (protocol) => {
@@ -1685,7 +1747,9 @@ describe('desktop main startup', () => {
     const handler = harness.handlers.get(DESKTOP_IPC.boot)!
     await expect(handler({ senderFrame: { url: 'https://other.example/' } })).rejects.toThrow('unowned renderer')
     let settled = false
-    const boot = Promise.resolve(handler({ senderFrame: { url: 'dsh-app://app/' } })).then((value) => { settled = true; return value })
+    const sender = harness.windows[0]!.webContents
+    await expect(handler({ senderFrame: sender.mainFrame })).rejects.toThrow('unowned frame')
+    const boot = Promise.resolve(handler({ sender, senderFrame: sender.mainFrame })).then((value) => { settled = true; return value })
     await Promise.resolve()
     expect(settled).toBe(false)
     expect(harness.windows[0]!.urls).toEqual(['dsh-app://app/'])
