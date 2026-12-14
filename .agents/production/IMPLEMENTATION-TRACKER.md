@@ -5,7 +5,7 @@ Update the machine-readable [tracker](tracker.json) and this summary together in
 | ID | Task | Dependencies | Status |
 |---|---|---|---|
 | DSH-001 | Architecture audit | None | review |
-| DSH-002 | Windows baseline | DSH-001 | unverified |
+| DSH-002 | Windows baseline | DSH-001 | review |
 | DSH-003 | Provider contracts | DSH-001, DSH-002 | unverified |
 | DSH-004 | LM Studio | DSH-003 | unverified |
 | DSH-005 | Ollama | DSH-003 | unverified |
