@@ -523,6 +523,23 @@ describe('PiAiAdapter provider routing', () => {
     })
   })
 
+  it.each([
+    ['malformed JSON', [...textEvents.slice(0, 2), '{invalid json'], 'PI_AI_ERROR'],
+    ['premature EOF', textEvents.slice(0, 2), 'TRANSPORT'],
+  ])('reports %s after partial output as a structured failure', async (_scenario, events, code) => {
+    const server = await mockServer([{ events }])
+    const ctx = await harness(server.url)
+    try {
+      const result = await assemble(ctx, { model: 'deepseek-flash', messages: [] })
+
+      expect(result.finish).toMatchObject({ kind: 'error', failure: { code } })
+      expect(server.paths).toEqual(['/chat/completions'])
+      await server.responseClosed
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('stops the SDK request when the adapter idle watchdog expires', async () => {
     const server = await mockServer([{ holdOpen: true }])
     const ctx = await harness(server.url, { streamIdleTimeoutMs: 20 })
