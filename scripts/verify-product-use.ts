@@ -1,7 +1,7 @@
 /** Check that maintained packages have effective product use or an explicit non-default role. */
 
 import { existsSync, globSync, readFileSync, statSync } from 'node:fs'
-import { dirname, extname, relative, resolve } from 'node:path'
+import { dirname, extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import ts from 'typescript'
@@ -32,6 +32,20 @@ interface Package {
 interface Reachability {
   packages: Set<string>
   sources: Set<string>
+}
+
+/** Read an external default bundle installed for the `apps/cli` manifest. */
+function readExternalBundle(root: string, cliDependencies: Readonly<Record<string, string>>, name: string): Package | undefined {
+  if (cliDependencies[name] === undefined) return undefined
+  for (const directory of [resolve(root, 'apps/cli/node_modules', name), resolve(root, 'node_modules', name)]) {
+    const manifestPath = join(directory, 'package.json')
+    if (!existsSync(manifestPath)) continue
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { name?: string; dsh?: { bundle?: DshBundleManifest } }
+    if (manifest.name === name && manifest.dsh?.bundle !== undefined) {
+      return { directory, name, bundle: manifest.dsh.bundle, client: false, generatedRemote: false }
+    }
+  }
+  return undefined
 }
 
 /** Effective runtime package use, with explicit selections separated from shipped defaults. */
@@ -91,6 +105,10 @@ export function verifyProductUse(
     directories.set(resolve(root, pkg.directory), pkg)
   }
   if (packages.size === 0) failures.push('no workspace packages found; restore the package inventory')
+  const cliManifestPath = resolve(root, 'apps/cli/package.json')
+  const cliDependencies = existsSync(cliManifestPath)
+    ? (JSON.parse(readFileSync(cliManifestPath, 'utf8')) as { dependencies?: Record<string, string> }).dependencies ?? {}
+    : {}
   const ownerOf = (path: string): Package | undefined => {
     for (let dir = dirname(path); dir !== dirname(dir); dir = dirname(dir)) {
       const pkg = directories.get(dir)
@@ -195,9 +213,20 @@ export function verifyProductUse(
   for (const name of PROFILES) if (!isRecord(templates[name])) failures.push(`${PROFILE_SOURCE}: missing shipped ${name} profile`)
   const layers = (names: readonly string[], reach: Reachability): PatchOptions[][] => names.flatMap((name) => {
     const pkg = packages.get(name)
-    if (pkg?.bundle === undefined) { failures.push(`${PROFILE_SOURCE}: ${name} must declare dsh.bundle.patch`); return [] }
-    reach.packages.add(pkg.directory)
-    return [bundlePatchPaths(resolve(root, pkg.directory), pkg.bundle).flatMap((path) => {
+    if (pkg !== undefined) {
+      if (pkg.bundle === undefined) { failures.push(`${PROFILE_SOURCE}: ${name} must declare dsh.bundle.patch`); return [] }
+      reach.packages.add(pkg.directory)
+      return [bundlePatchPaths(resolve(root, pkg.directory), pkg.bundle).flatMap((path) => {
+        configs.add(path)
+        return loadOverlayPatches('verify-product-use', path)
+      })]
+    }
+    const external = readExternalBundle(root, cliDependencies, name)
+    if (external?.bundle === undefined) {
+      failures.push(`${PROFILE_SOURCE}: ${name} must be an installed app dependency with dsh.bundle.patch`)
+      return []
+    }
+    return [bundlePatchPaths(external.directory, external.bundle).flatMap((path) => {
       configs.add(path)
       return loadOverlayPatches('verify-product-use', path)
     })]
