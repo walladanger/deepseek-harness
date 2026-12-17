@@ -107,6 +107,7 @@ External packages installed for runtime use or embedded in distributed Host or b
 | [`dompurify`](https://github.com/cure53/DOMPurify) | (MPL-2.0 OR Apache-2.0) |
 | [`dsh1024`](https://github.com/imsai-sh/awesome-deepseek-harness-plugins) | MIT |
 | [`dshmarket`](https://github.com/dsh-market/dsh-market) | MIT |
+| [`dshmarketplace-plugin`](https://github.com/DshMarketPlace/dsh-plugins-store) | MIT |
 | [`electron-updater`](https://github.com/electron-userland/electron-builder) | MIT |
 | [`eslint-scope`](https://github.com/eslint/js) | BSD-2-Clause |
 | [`eslint-visitor-keys`](https://github.com/eslint/js) | Apache-2.0 |
