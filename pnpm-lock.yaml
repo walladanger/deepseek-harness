@@ -627,6 +627,9 @@ importers:
       commander:
         specifier: ^15.0.0
         version: 15.0.0
+      dsh1024:
+        specifier: ^0.5.0
+        version: 0.5.0(@deepseek-ai/cordis@vendor+cordis)
       dshmarket:
         specifier: ^1.88.3
         version: 1.88.3(@deepseek-ai/cordis@vendor+cordis)(@deepseek-ai/dsh-settings@packages+settings+settings)(@deepseek-ai/schemastery@vendor+schemastery)
@@ -27013,6 +27016,16 @@ packages:
     resolution: {integrity: sha512-uBq4egWHTcTt33a72vpSG0z3HnPuIl6NqYcTrKEg2azoEyl2hpW0zqlxysq2pK9HlDIHyHyakeYaYnSAwd8bow==}
     engines: {node: '>=12'}
 
+  dsh1024@0.5.0:
+    resolution: {integrity: sha512-1MsHCIlenLjEV+qmFqVRFNar3KrJMmQW19HIndoHUfsH/YeBbMK7I0+zWjq8nA6IJKzMHa9MipWh4em+xLn+2Q==}
+    engines: {node: '>=22'}
+    hasBin: true
+    peerDependencies:
+      '@deepseek-ai/cordis': ^4.0.1
+    peerDependenciesMeta:
+      '@deepseek-ai/cordis':
+        optional: true
+
   dshmarket@1.88.3:
     resolution: {integrity: sha512-hxlQz7RtcK3WkN5P+HNBCbsjdQxmYI6+jBQi+PXlADPaU3mzWHHZqPlcCcE0Q/A8Eu8HYiTAbD1Idne/epc7og==}
     peerDependencies:
@@ -34738,6 +34751,10 @@ snapshots:
       dotenv: 16.6.1
 
   dotenv@16.6.1: {}
+
+  dsh1024@0.5.0(@deepseek-ai/cordis@vendor+cordis):
+    optionalDependencies:
+      '@deepseek-ai/cordis': link:vendor/cordis
 
   dshmarket@1.88.3(@deepseek-ai/cordis@vendor+cordis)(@deepseek-ai/dsh-settings@packages+settings+settings)(@deepseek-ai/schemastery@vendor+schemastery):
     dependencies:
