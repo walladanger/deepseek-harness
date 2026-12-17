@@ -85,7 +85,7 @@ describe('default product isolation', () => {
     )
   })
 
-  it('allows the default plugin-index discovery bundle in the default Web profile', () => {
+  it('rejects the official plugin-index discovery bundle as a default Web bundle', () => {
     const root = fixture()
     const name = '@deepseek-ai/dsh-experimental-plugin-market-bundle'
     write(root, 'packages/experimental/plugin-market-bundle/package.json', {
@@ -96,7 +96,9 @@ describe('default product isolation', () => {
     write(root, profile, `export const PROFILE_TEMPLATES = { web: { bundles: ['${base}', '${name}'] } }\n`
       + `export const DEFAULT_PROFILE_BUNDLES = ['${base}']\n`)
 
-    expect(verifyDefaultProductIsolation(root).failures).toEqual([])
+    expect(verifyDefaultProductIsolation(root).failures).toContain(
+      `${profile} -> ${name}: default product must not include experimental packages`,
+    )
   })
 
   describe.each(Object.entries(EXPERIMENTAL_PACKAGE_NAME_EXCEPTIONS))('retained experimental identity %s', (directory, name) => {
