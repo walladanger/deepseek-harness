@@ -1,8 +1,8 @@
 /**
  * Keep experimental packages outside default installations, runtime imports, and shipped compositions.
- * The one declared exception is a bundle the launcher names in `OPTIONAL_BUNDLES`: shipped for the person to
- * switch on, selected by no shipped template, its own dependency graph outside the default product's. A default Web
- * bundle may also be an installed external package declared by `apps/cli`; its bundle patch is composed like a
+ * Two declared exceptions exist: a bundle the launcher names in `OPTIONAL_BUNDLES`, shipped for a person to switch on
+ * outside the default product, and the official plugin-index discovery bundle in the default Web profile. A default
+ * Web bundle may also be an installed external package declared by `apps/cli`; its bundle patch is composed like a
  * workspace bundle.
  */
 
@@ -25,6 +25,9 @@ import {
 import { isExperimentalPackageName } from './experimental-package-policy.ts'
 // The independently published entry package owns platform-engine dependencies.
 const EXTERNAL_KIT_PACKAGES = new Set(['@deepseek-ai/libreoffice-kit'])
+// The fork's Web profile ships the official plugin-index discovery bundle so its configured sources are available
+// by default. This is the only experimental package allowed in the default product.
+const DEFAULT_PRODUCT_EXPERIMENTAL_EXCEPTIONS = new Set(['@deepseek-ai/dsh-experimental-plugin-market-bundle'])
 const PROFILE_SOURCE = 'packages/util/official-bundles/src/bundles.ts'
 const PRESET_PATTERN = 'packages/bundle/web-app/presets/*.patch.yml'
 const RUNTIME_SECTIONS = ['dependencies', 'optionalDependencies', 'peerDependencies'] as const
@@ -123,7 +126,7 @@ export function verifyDefaultProductIsolation(root: string): ProductIsolationRes
   const isExperimental = (pkg: Package): boolean => isExperimentalPackageName(pkg.manifest.name)
     || display(pkg.directory).startsWith('packages/experimental/')
   const add = (pkg: Package, origin: string): void => {
-    if (isExperimental(pkg)) {
+    if (isExperimental(pkg) && !DEFAULT_PRODUCT_EXPERIMENTAL_EXCEPTIONS.has(pkg.manifest.name)) {
       failures.push(`${origin} -> ${pkg.manifest.name}: default product must not include experimental packages`)
     } else if (!visited.has(pkg.directory)) {
       visited.add(pkg.directory)
@@ -149,7 +152,7 @@ export function verifyDefaultProductIsolation(root: string): ProductIsolationRes
       return
     }
     const packageName = barePackageName(name)
-    if (isExperimentalPackageName(packageName)) {
+    if (isExperimentalPackageName(packageName) && !DEFAULT_PRODUCT_EXPERIMENTAL_EXCEPTIONS.has(packageName)) {
       failures.push(`${origin} -> ${name}: default product must not include experimental packages`)
       return
     }
