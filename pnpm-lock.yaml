@@ -633,6 +633,9 @@ importers:
       dshmarket:
         specifier: ^1.88.3
         version: 1.88.3(@deepseek-ai/cordis@vendor+cordis)(@deepseek-ai/dsh-settings@packages+settings+settings)(@deepseek-ai/schemastery@vendor+schemastery)
+      dshmarketplace-plugin:
+        specifier: ^0.3.1
+        version: 0.3.1(@deepseek-ai/dsh-native-command@0.2.3-alpha.3(@deepseek-ai/cordis@vendor+cordis))(@deepseek-ai/dsh-tools@packages+core+tools)
       js-yaml:
         specifier: ^4.3.2
         version: 4.3.2
@@ -23088,6 +23091,11 @@ packages:
     resolution: {integrity: sha512-QxULHAm7cNu72w97JUNCBFODFaXpbDg+dP8b/oWFAZ2MTRppA3U00Y2L1HqaS4J6yBqxwa/Y3nMBaxVKbB/NsA==}
     engines: {node: '>=20.19.0'}
 
+  '@deepseek-ai/dsh-native-command@0.2.3-alpha.3':
+    resolution: {integrity: sha512-WkGI4Gv2Yxv2dxvXRxli4g799riI0sSY/QfdXia7iXuQz9NbGo6vYzPEI2Xdioc/YnQubdCj7IcY4sZN+DVn7g==}
+    peerDependencies:
+      '@deepseek-ai/cordis': ~4.2.0-alpha.2
+
   '@deepseek-ai/libreoffice-kit-darwin-arm64@0.2.4':
     resolution: {integrity: sha512-j7ubpGbUrLvQailTkV4c4mwuMweStBsqW//BkIfD65ytW2rLrfRGhzHIO2wcg9Vq4kB+xv2VgQATc+mOVO0DjQ==}
     engines: {node: '>=22.19.0'}
@@ -27037,6 +27045,13 @@ packages:
         optional: true
       '@deepseek-ai/schemastery':
         optional: true
+
+  dshmarketplace-plugin@0.3.1:
+    resolution: {integrity: sha512-ocsogx2GdwP8Z2UA/t54gRaT9hzctSZL5xg3ombH14pl6TBCSSBQQ+YMw+mm6AMiNy5iOIgPpYFERCegXYZx0Q==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      '@deepseek-ai/dsh-native-command': ^0.1.0-rc.6 || >=0.2.0-rc.2 <0.3.0
+      '@deepseek-ai/dsh-tools': ^0.1.0-rc.6 || >=0.2.0-rc.2 <0.3.0
 
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
@@ -31158,6 +31173,10 @@ snapshots:
 
   '@csstools/css-tokenizer@4.0.0': {}
 
+  '@deepseek-ai/dsh-native-command@0.2.3-alpha.3(@deepseek-ai/cordis@vendor+cordis)':
+    dependencies:
+      '@deepseek-ai/cordis': link:vendor/cordis
+
   '@deepseek-ai/libreoffice-kit-darwin-arm64@0.2.4':
     optional: true
 
@@ -34764,6 +34783,11 @@ snapshots:
     optionalDependencies:
       '@deepseek-ai/dsh-settings': link:packages/settings/settings
       '@deepseek-ai/schemastery': link:vendor/schemastery
+
+  dshmarketplace-plugin@0.3.1(@deepseek-ai/dsh-native-command@0.2.3-alpha.3(@deepseek-ai/cordis@vendor+cordis))(@deepseek-ai/dsh-tools@packages+core+tools):
+    dependencies:
+      '@deepseek-ai/dsh-native-command': 0.2.3-alpha.3(@deepseek-ai/cordis@vendor+cordis)
+      '@deepseek-ai/dsh-tools': link:packages/core/tools
 
   dts-resolver@3.0.0(oxc-resolver@11.20.0):
     optionalDependencies:

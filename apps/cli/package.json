@@ -125,7 +125,8 @@
     "@deepseek-ai/dsh-client-ui-connectors": "workspace:*",
     "@deepseek-ai/dsh-office-frame-forwarding-bundle": "workspace:*",
     "dsh1024": "^0.5.0",
-    "dshmarket": "^1.88.3"
+    "dshmarket": "^1.88.3",
+    "dshmarketplace-plugin": "^0.3.1"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-brand": "workspace:*",
