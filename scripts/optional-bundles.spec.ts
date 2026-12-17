@@ -1,6 +1,6 @@
 /** The delivered Web composition's Schedule rows, the optional bundles it ships switched off, and their display metadata. */
 
-import { globSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, globSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -26,9 +26,19 @@ const bundles = new Map(globSync('packages/*/*/package.json', { cwd: root }).map
   return [manifest.name, { dir: dirname(resolve(root, path)), manifest }]
 }))
 
+function externalBundle(name: string): { dir: string; manifest: Manifest } | undefined {
+  for (const directory of [resolve(root, 'apps/cli/node_modules', name), resolve(root, 'node_modules', name)]) {
+    const manifestPath = join(directory, 'package.json')
+    if (!existsSync(manifestPath)) continue
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Manifest
+    if (manifest.name === name) return { dir: directory, manifest }
+  }
+  return undefined
+}
+
 function bundle(name: string): { dir: string; patches: ReturnType<typeof loadOverlayPatches> } {
-  const entry = bundles.get(name)
-  if (entry?.manifest.dsh?.bundle === undefined) throw new Error(`${name} is not a workspace bundle`)
+  const entry = bundles.get(name) ?? externalBundle(name)
+  if (entry?.manifest.dsh?.bundle === undefined) throw new Error(`${name} is not an installed bundle`)
   return { dir: entry.dir, patches: bundlePatchPaths(entry.dir, entry.manifest.dsh.bundle).flatMap(path => loadOverlayPatches('test', path)) }
 }
 
