@@ -48,6 +48,59 @@ afterEach(() => {
 })
 
 describe('default product isolation', () => {
+  it('accepts an installed external default bundle declared by apps/cli', () => {
+    const root = fixture()
+    const name = 'fixture-market'
+    manifest(root, 'apps/cli/package.json', { dependencies: { [core]: 'workspace:^', [name]: '1.0.0' } })
+    write(root, `apps/cli/node_modules/${name}/package.json`, {
+      name, dsh: { bundle: { patch: './cordis.patch.yml' } },
+    })
+    write(root, `apps/cli/node_modules/${name}/cordis.patch.yml`, [{ insert: [{ name: 'fixture-plugin' }] }])
+    write(root, profile, `export const PROFILE_TEMPLATES = { web: { bundles: ['${base}', '${name}'] } }\n`
+      + `export const DEFAULT_PROFILE_BUNDLES = ['${base}']\n`)
+
+    expect(verifyDefaultProductIsolation(root).failures).toEqual([])
+  })
+
+  it('rejects an external default bundle missing from apps/cli dependencies', () => {
+    const root = fixture()
+    write(root, profile, `export const PROFILE_TEMPLATES = { web: { bundles: ['${base}', 'fixture-market'] } }\n`
+      + `export const DEFAULT_PROFILE_BUNDLES = ['${base}']\n`)
+
+    expect(verifyDefaultProductIsolation(root).failures.join('\n')).toContain(
+      'default bundle fixture-market must be a runtime dependency of apps/cli',
+    )
+  })
+
+  it('rejects an external default bundle without an installed bundle patch', () => {
+    const root = fixture()
+    const name = 'fixture-market'
+    manifest(root, 'apps/cli/package.json', { dependencies: { [core]: 'workspace:^', [name]: '1.0.0' } })
+    write(root, `apps/cli/node_modules/${name}/package.json`, { name })
+    write(root, profile, `export const PROFILE_TEMPLATES = { web: { bundles: ['${base}', '${name}'] } }\n`
+      + `export const DEFAULT_PROFILE_BUNDLES = ['${base}']\n`)
+
+    expect(verifyDefaultProductIsolation(root).failures.join('\n')).toContain(
+      `default bundle ${name} must declare dsh.bundle.patch`,
+    )
+  })
+
+  it('rejects the official plugin-index discovery bundle as a default Web bundle', () => {
+    const root = fixture()
+    const name = '@deepseek-ai/dsh-experimental-plugin-market-bundle'
+    write(root, 'packages/experimental/plugin-market-bundle/package.json', {
+      name, dsh: { bundle: { patch: './cordis.patch.yml' } },
+    })
+    write(root, 'packages/experimental/plugin-market-bundle/cordis.patch.yml', [])
+    manifest(root, 'apps/cli/package.json', { dependencies: { [core]: 'workspace:^', [name]: 'workspace:^' } })
+    write(root, profile, `export const PROFILE_TEMPLATES = { web: { bundles: ['${base}', '${name}'] } }\n`
+      + `export const DEFAULT_PROFILE_BUNDLES = ['${base}']\n`)
+
+    expect(verifyDefaultProductIsolation(root).failures).toContain(
+      `${profile} -> ${name}: default product must not include experimental packages`,
+    )
+  })
+
   describe.each(Object.entries(EXPERIMENTAL_PACKAGE_NAME_EXCEPTIONS))('retained experimental identity %s', (directory, name) => {
     it.each(['direct dependency', 'transitive dependency', 'npm alias', 'value import', 'subpath import', 'profile row', 'preset row'])(
       'rejects default product use through a %s', (route) => {

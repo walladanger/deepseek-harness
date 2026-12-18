@@ -1,11 +1,12 @@
 /**
  * Keep experimental packages outside default installations, runtime imports, and shipped compositions.
- * The one declared exception is a bundle the launcher names in `OPTIONAL_BUNDLES`: shipped for the person to
- * switch on, selected by no shipped template, its own dependency graph outside the default product's.
+ * A bundle the launcher names in `OPTIONAL_BUNDLES` is shipped for a person to switch on outside the default product.
+ * A default Web bundle may also be an installed external package declared by `apps/cli`; its bundle patch is composed
+ * like a workspace bundle.
  */
 
 import { existsSync, globSync, readFileSync, statSync } from 'node:fs'
-import { basename, dirname, extname, relative, resolve } from 'node:path'
+import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import ts from 'typescript'
@@ -41,6 +42,17 @@ interface Manifest {
 interface Package {
   directory: string
   manifest: Manifest
+}
+
+/** Read an external default bundle installed for the `apps/cli` manifest. */
+function readInstalledPackage(root: string, name: string): Package | undefined {
+  for (const directory of [resolve(root, 'apps/cli/node_modules', name), resolve(root, 'node_modules', name)]) {
+    const manifestPath = join(directory, 'package.json')
+    if (!existsSync(manifestPath)) continue
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Manifest
+    if (manifest.name === name) return { directory, manifest }
+  }
+  return undefined
 }
 
 /** Counts and violations from the default product's source and configuration inputs. */
@@ -241,7 +253,30 @@ export function verifyDefaultProductIsolation(root: string): ProductIsolationRes
     if (path.startsWith('apps/') || path === 'python/sdk-runtime') add(pkg, path)
   }
   if (selection !== undefined) {
+    const externalPackages = new Map<string, Package>()
+    for (const name of selection.webBundles) {
+      if (packages.has(name)) continue
+      if (cli?.manifest.dependencies?.[name] === undefined) {
+        failures.push(`${PROFILE_SOURCE}: default bundle ${name} must be a runtime dependency of apps/cli`)
+        continue
+      }
+      if (isExperimentalPackageName(name)) {
+        failures.push(`${PROFILE_SOURCE}: default bundle ${name} must not be experimental`)
+        continue
+      }
+      const external = readInstalledPackage(root, name)
+      if (external === undefined) {
+        failures.push(`${PROFILE_SOURCE}: default bundle ${name} is not installed`)
+        continue
+      }
+      if (external.manifest.dsh?.bundle?.patch === undefined) {
+        failures.push(`${PROFILE_SOURCE}: default bundle ${name} must declare dsh.bundle.patch`)
+        continue
+      }
+      externalPackages.set(name, external)
+    }
     for (const name of selection.packages) {
+      if (externalPackages.has(name)) continue
       reference(name, PROFILE_SOURCE)
       if (packages.get(name)?.manifest.dsh?.bundle?.patch === undefined) {
         failures.push(`${PROFILE_SOURCE}: default bundle ${name} must declare dsh.bundle.patch`)
@@ -249,7 +284,7 @@ export function verifyDefaultProductIsolation(root: string): ProductIsolationRes
       if (optionalBundles.has(name)) failures.push(`${PROFILE_SOURCE}: optional bundle ${name} must not be a default bundle`)
     }
     const webLayers = selection.webBundles.flatMap((name) => {
-      const pkg = packages.get(name)
+      const pkg = packages.get(name) ?? externalPackages.get(name)
       const bundle = pkg?.manifest.dsh?.bundle
       if (pkg === undefined || bundle === undefined) return []
       return [bundlePatchPaths(pkg.directory, bundle).flatMap(file => loadOverlayPatches('verify-default-product-isolation', file))]

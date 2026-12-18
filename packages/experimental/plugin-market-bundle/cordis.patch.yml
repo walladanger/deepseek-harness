@@ -6,5 +6,11 @@
     - id: plugin-market
       name: '@deepseek-ai/dsh-plugin-market'
       disabled: !!js "!ctx.get('profileContext')"
+      config:
+        indexes:
+          - https://cdn.dsh.so/market/index.json
+          - https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json
+          - https://dsh.works/awesome-dsh-plugins/market/index.json
+          - https://dshmarketplace.dev/market/index.json
     - id: ui-plugin-market
       name: '@deepseek-ai/dsh-client-ui-plugin-market'

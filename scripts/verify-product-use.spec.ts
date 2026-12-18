@@ -69,6 +69,20 @@ describe('product package use', () => {
     expect(verifyProductUse(fixture(), {})).toMatchObject({ failures: [], optionalPackages: [], configCount: 1 })
   })
 
+  it('accepts an installed external default bundle declared by apps/cli', () => {
+    const root = fixture()
+    const name = 'fixture-market'
+    write(root, 'apps/cli/package.json', { name: '@deepseek-ai/dsh', dependencies: { [name]: '1.0.0' } })
+    write(root, `apps/cli/node_modules/${name}/package.json`, {
+      name, dsh: { bundle: { patch: './cordis.patch.yml' } },
+    })
+    write(root, `apps/cli/node_modules/${name}/cordis.patch.yml`, [{ insert: [{ name: core }] }])
+    const source = readFileSync(join(root, profile), 'utf8')
+    write(root, profile, source.replace(`"web":{"bundles":["${base}"]}`, `"web":{"bundles":["${base}","${name}"]}`))
+
+    expect(failures(root)).toBe('')
+  })
+
   it('rejects an orphan even when an app manifest installs it', () => {
     const root = fixture()
     pkg(root, candidateDir, candidate)
