@@ -39,7 +39,8 @@
         "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-workspace",
         "@deepseek-ai/dsh-client-ui-context-menu",
-        "@deepseek-ai/dsh-client-ui-responsive"
+        "@deepseek-ai/dsh-client-ui-responsive",
+        "@deepseek-ai/dsh-client-ui-theme"
       ],
       "platform": "web"
     }
@@ -105,7 +106,10 @@
     "zod": "4.6.6",
     "@deepseek-ai/dsh-client-ui-context-menu": "workspace:*",
     "@deepseek-ai/dsh-client-config": "workspace:*",
-    "@deepseek-ai/dsh-client-ui-responsive": "workspace:*"
+    "@deepseek-ai/dsh-client-ui-responsive": "workspace:*",
+    "@deepseek-ai/dsh-client-ui-theme": "workspace:*",
+    "@gsap/react": "^2.1.2",
+    "gsap": "^3.15.1"
   },
   "files": [
     "locale/*.json",

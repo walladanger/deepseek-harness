@@ -123,6 +123,7 @@ describe('DirectoryBrowser', () => {
 
   it('opens at the Host home as one wide column, hides hidden entries, and roots the crumbs at Home', async () => {
     const b = mount()
+    expect(screen.getByText('browser.description')).toBeTruthy()
     await waitFor(() => { expect(screen.getByRole('listitem')).toBeTruthy() })
     expect(b.listDirectory).toHaveBeenCalledWith(undefined, expect.any(AbortSignal))
     expect(columns()).toHaveLength(1)
@@ -130,6 +131,36 @@ describe('DirectoryBrowser', () => {
     expect(screen.queryByText('.config')).toBeNull()
     expect(screen.getByRole('button', { name: 'browser.home' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: '/' })).toBeNull()
+  })
+
+  it('explains a listing failure, keeps its diagnostic collapsed, and retries the failed folder', async () => {
+    const listDirectory = vi.fn(async (path?: string) => listingFor(path))
+      .mockRejectedValueOnce(new Error('client api: directoryPicker/list failed: Failed to fetch'))
+    mount({ listDirectory })
+    const alert = await screen.findByRole('alert')
+    expect(within(alert).getByText('browser.listFailed')).toBeTruthy()
+    const details = within(alert).getByText('browser.technicalDetails').closest('details')
+    expect(details?.open).toBe(false)
+    fireEvent.click(within(alert).getByRole('button', { name: 'browser.retry' }))
+    await waitFor(() => { expect(screen.getByRole('listitem').textContent).toBe('Documents') })
+    expect(listDirectory).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('retries a failed child selection at the child path, not the displayed level', async () => {
+    const listDirectory = vi.fn(async (path?: string) => listingFor(path))
+    mount({ listDirectory })
+    await waitFor(() => { expect(screen.getByRole('listitem')).toBeTruthy() })
+    const docsCalls = () => listDirectory.mock.calls.filter(([path]) => path === DOCS).length
+    listDirectory.mockRejectedValueOnce(new Error('child unreadable'))
+    fireEvent.click(rowButton(screen.getByRole('listitem')))
+    const alert = await screen.findByRole('alert')
+    expect(within(alert).getByText('browser.listFailed')).toBeTruthy()
+    expect(docsCalls()).toBe(1)
+    // The one-shot rejection is spent, so the retry can land the child level.
+    fireEvent.click(within(alert).getByRole('button', { name: 'browser.retry' }))
+    await waitFor(() => { expect(screen.queryByRole('alert')).toBeNull() })
+    expect(docsCalls()).toBe(2)
   })
 
   it('shows hidden entries when the toggle is on and hides them again on close', async () => {
@@ -911,7 +942,9 @@ describe('DirectoryBrowser', () => {
     // Submitting inside the debounce window holds the pending scan back.
     fireEvent.change(input, { target: { value: HARNESS } })
     fireEvent.keyDown(input, { key: 'Enter' })
-    await waitFor(() => { expect(screen.getByRole('alert').textContent).toBe('target unreadable') })
+    const alert = await screen.findByRole('alert')
+    expect(within(alert).getByText('browser.listFailed')).toBeTruthy()
+    expect(within(alert).getByText('target unreadable')).toBeTruthy()
     // Correcting only the final segment leaves the directory part unchanged;
     // the edit must still release the hold and re-arm the wait.
     fireEvent.change(input, { target: { value: `${HARNESS}x` } })
@@ -1194,17 +1227,23 @@ describe('DirectoryBrowser', () => {
     const input = screen.getByLabelText('browser.editPath')
     fireEvent.change(input, { target: { value: '/nope' } })
     fireEvent.keyDown(input, { key: 'Enter' })
-    await waitFor(() => { expect(screen.getByRole('alert').textContent).toBe('cannot list /nope') })
+    const alert = await screen.findByRole('alert')
+    expect(within(alert).getByText('browser.listFailed')).toBeTruthy()
+    expect(within(alert).getByText('cannot list /nope')).toBeTruthy()
     expect(screen.getByLabelText('browser.editPath')).toBeTruthy()
     expect(screen.getByRole('listitem').textContent).toBe('Documents')
   })
 
-  it('folds non-typed failures into readable text (Error message, String otherwise)', async () => {
+  it('keeps transport failures in technical details while showing an actionable listing message', async () => {
     const b = mount({ listDirectory: vi.fn(async () => { throw new Error('socket down') }) })
-    await waitFor(() => { expect(screen.getByRole('alert').textContent).toBe('socket down') })
+    const firstAlert = await screen.findByRole('alert')
+    expect(within(firstAlert).getByText('browser.listFailed')).toBeTruthy()
+    expect(within(firstAlert).getByText('socket down')).toBeTruthy()
     b.view.rerender(<DirectoryBrowser {...b.props} open={false} />)
     const raw = mount({ listDirectory: vi.fn(async () => { throw 'raw failure' }) })
-    await waitFor(() => { expect(screen.getAllByRole('alert').at(-1)!.textContent).toBe('raw failure') })
+    const secondAlert = await screen.findByRole('alert')
+    expect(within(secondAlert).getByText('browser.listFailed')).toBeTruthy()
+    expect(within(secondAlert).getByText('raw failure')).toBeTruthy()
     expect(raw.onOpen).not.toHaveBeenCalled()
   })
 
@@ -1291,7 +1330,9 @@ describe('DirectoryBrowser', () => {
       })
     })
     mount({ listDirectory })
-    await waitFor(() => { expect(screen.getByRole('alert').textContent).toBe('home unreadable') })
+    const alert = await screen.findByRole('alert')
+    expect(within(alert).getByText('browser.listFailed')).toBeTruthy()
+    expect(within(alert).getByText('home unreadable')).toBeTruthy()
     // With no listed level, typing an absolute path is the one way forward.
     fireEvent.click(screen.getByRole('button', { name: 'browser.editPath' }))
     const input = screen.getByLabelText('browser.editPath')
@@ -1310,7 +1351,9 @@ describe('DirectoryBrowser', () => {
       throw Object.assign(new Error('home unavailable'), { rpcError: null })
     })
     mount({ listDirectory })
-    await waitFor(() => { expect(screen.getByRole('alert').textContent).toBe('home unavailable') })
+    const alert = await screen.findByRole('alert')
+    expect(within(alert).getByText('browser.listFailed')).toBeTruthy()
+    expect(within(alert).getByText('home unavailable')).toBeTruthy()
   })
 
   it('disables Open and New folder while a path draft is uncommitted', async () => {
@@ -1359,7 +1402,9 @@ describe('DirectoryBrowser', () => {
       throw new Error('denied')
     })
     fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'browser.home' }))
-    await waitFor(() => { expect(screen.getByRole('alert').textContent).toBe('denied') })
+    const alert = await screen.findByRole('alert')
+    expect(within(alert).getByText('browser.listFailed')).toBeTruthy()
+    expect(within(alert).getByText('denied')).toBeTruthy()
     // Both panes survive the failure; the alert renders in the flow, not as a
     // third column competing for the fixed widths.
     expect(columns()).toHaveLength(2)
@@ -1466,7 +1511,9 @@ describe('DirectoryBrowser', () => {
       throw new Error('denied')
     })
     fireEvent.click(rowButton(screen.getByRole('listitem')))
-    await waitFor(() => { expect(screen.getByRole('alert').textContent).toBe('denied') })
+    const alert = await screen.findByRole('alert')
+    expect(within(alert).getByText('browser.listFailed')).toBeTruthy()
+    expect(within(alert).getByText('denied')).toBeTruthy()
     // The breadcrumb names the level, so the level must be the committing
     // target: no half-selected two-pane state survives the failure.
     expect(columns()).toHaveLength(1)
@@ -1619,7 +1666,9 @@ describe('DirectoryBrowser', () => {
     const input = screen.getByLabelText('browser.folderName')
     fireEvent.change(input, { target: { value: 'fresh' } })
     fireEvent.keyDown(input, { key: 'Enter' })
-    await waitFor(() => { expect(screen.getByRole('alert').textContent).toBe('level vanished') })
+    const alert = await screen.findByRole('alert')
+    expect(within(alert).getByText('browser.listFailed')).toBeTruthy()
+    expect(within(alert).getByText('level vanished')).toBeTruthy()
   })
 
   it('drops a stale child listing that resolves after a crumb jump', async () => {

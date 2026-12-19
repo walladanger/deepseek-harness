@@ -23,6 +23,8 @@ const COPY: Record<string, string> = {
   'appearance.light': 'Light',
   'appearance.dark': 'Dark',
   'appearance.system': 'System',
+  'appearance.motion.title': 'Interface motion',
+  'appearance.motion.description': 'Play decorative animation',
 }
 
 function emptySessions() {
@@ -41,11 +43,12 @@ type AttentionSnapshot = Parameters<Parameters<AppearanceRowComponentProps['useS
 const noAttention: AttentionSnapshot = new Map()
 const useSessionStatus: AppearanceRowComponentProps['useSessionStatus'] = selector => selector(noAttention)
 
-function mount(preference: ThemePreference = 'system') {
+function mount(preference: ThemePreference = 'system', motionEnabled = true) {
   // Real store instance — the sanctioned zero-machinery path for tests.
   const store = createAppearanceRowStore().create()
-  store.actions.sync(preference, 0)
+  store.actions.sync(preference, motionEnabled, 0)
   const setTheme = vi.fn()
+  const setMotionEnabled = vi.fn()
   const props: AppearanceRowComponentProps = {
     useSessions: emptySessions(),
     useSessionStatus,
@@ -58,9 +61,10 @@ function mount(preference: ThemePreference = 'system') {
     actions: store.actions,
     t: (key: string) => COPY[key] ?? key,
     setTheme,
+    setMotionEnabled,
   }
   render(<AppearanceRow {...props} />)
-  return { store, setTheme }
+  return { store, setTheme, setMotionEnabled }
 }
 
 const pressed = (name: RegExp): string | null =>
@@ -81,8 +85,16 @@ describe('AppearanceRow', () => {
     expect(b.setTheme).toHaveBeenCalledWith('light')
     // No store write yet: selection is unchanged.
     expect(pressed(/Dark/)).toBe('true')
-    act(() => { b.store.actions.sync('light', 1) })
+    act(() => { b.store.actions.sync('light', true, 1) })
     expect(pressed(/Light/)).toBe('true')
     expect(pressed(/Dark/)).toBe('false')
+  })
+
+  it('renders and routes the interface motion switch', () => {
+    const b = mount('system', false)
+    const toggle = screen.getByRole('switch', { name: 'Interface motion' })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle)
+    expect(b.setMotionEnabled).toHaveBeenCalledWith(true)
   })
 })

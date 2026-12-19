@@ -58,3 +58,28 @@
   background: var(--dsw-alias-appearance-selected-fill);
   border-color: var(--dsw-alias-appearance-selected-border);
 }
+
+.motionRow {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  padding-top: 8px;
+}
+
+.motionCopy {
+  min-width: 0;
+  margin-right: auto;
+}
+
+.motionTitle {
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.motionDescription {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}

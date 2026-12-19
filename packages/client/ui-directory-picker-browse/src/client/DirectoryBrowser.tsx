@@ -51,8 +51,8 @@ export interface DirectoryBrowserProps {
   /**
    * List one directory level (absent path = the Host home directory); the
    * signal aborts a superseded scan on the wire. A rejection may carry
-   * `{ rpcError: { message: string } }`; the dialog prefers that Host
-   * business message over the ordinary Error text.
+   * `{ rpcError: { message: string } }`; the dialog keeps its message in the
+   * expandable technical details and presents a localized recovery action.
    */
   listDirectory: (path?: string, signal?: AbortSignal) => Promise<DirectoryListing>
   /**
@@ -69,6 +69,14 @@ export interface DirectoryBrowserProps {
   busy: boolean
   /** Localized copy. */
   t: Translate
+}
+
+/** Failure from a directory listing, retained for retry and diagnostics. */
+interface ListingFailure {
+  /** The folder to retry; absent means the Host home directory. */
+  path: string | undefined
+  /** Host or transport error shown only in the expandable diagnostic. */
+  detail: string
 }
 
 /** Failure text from the injected directory operation. */
@@ -285,7 +293,7 @@ export function DirectoryBrowser({ open, listDirectory, createDirectory, onOpen,
   // across a superseding row pick or across a navigation's target and parent
   // legs, so its boolean edge cannot identify the start of each scan.
   const [scanWindow, setScanWindow] = useState(0)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<ListingFailure | null>(null)
   // Path-edit state: null = breadcrumb mode; a string = the draft being typed.
   const [pathDraft, setPathDraft] = useState<string | null>(null)
   // Show-hidden toggle state (pure client-side filter, reset on each open).
@@ -475,7 +483,7 @@ export function DirectoryBrowser({ open, listDirectory, createDirectory, onOpen,
     }, (reason: unknown) => {
       if (seq !== requestSeq.current) return
       setLoading(false)
-      if (options.announce) setError(failureText(reason))
+      if (options.announce) setError({ path, detail: failureText(reason) })
     })
   }, [launchListing, continueScan])
 
@@ -521,7 +529,7 @@ export function DirectoryBrowser({ open, listDirectory, createDirectory, onOpen,
     }, (reason: unknown) => {
       if (seq !== requestSeq.current) return
       setLoading(false)
-      setError(failureText(reason))
+      setError({ path: entry.path, detail: failureText(reason) })
       // An unreadable selection cannot be the committing target while the
       // breadcrumb still names the level: fall back to the single pane.
       setSelected(null)
@@ -639,7 +647,7 @@ export function DirectoryBrowser({ open, listDirectory, createDirectory, onOpen,
         /* v8 ignore next -- same fence as navigate/select; the modal blocks superseding input */
         if (seq !== requestSeq.current) return
         setLoading(false)
-        setError(failureText(reason))
+        setError({ path: targetPath, detail: failureText(reason) })
       })
     }, (reason: unknown) => {
       if (generation !== openGeneration.current) return
@@ -817,6 +825,7 @@ export function DirectoryBrowser({ open, listDirectory, createDirectory, onOpen,
       >
         <div className={css.header}>
           <h2 className={css.title}>{t('browser.title')}</h2>
+          <p className={css.description}>{t('browser.description')}</p>
           <div className={css.crumbBar}>
             {pathDraft === null
               ? (
@@ -959,7 +968,20 @@ export function DirectoryBrowser({ open, listDirectory, createDirectory, onOpen,
           * on every navigation away from it. */}
           {(parent?.truncated === true || child?.truncated === true)
           && <div className={css.status} role="status">{t('browser.truncated')}</div>}
-          {error !== null && <div className={css.error} role="alert">{error}</div>}
+          {error !== null && (
+            <div className={css.error} role="alert">
+              <p className={css.errorMessage}>{t('browser.listFailed')}</p>
+              <div className={css.errorActions}>
+                <Button variant="outline" className={css.errorRetry} disabled={loading || parentInert} onClick={() => { navigate(error.path) }}>
+                  {t('browser.retry')}
+                </Button>
+                <details className={css.errorDetails}>
+                  <summary>{t('browser.technicalDetails')}</summary>
+                  <code>{error.detail}</code>
+                </details>
+              </div>
+            </div>
+          )}
         </div>
         <div className={css.footerBar}>
           <Button

@@ -7,7 +7,7 @@
  */
 import clsx from 'clsx'
 import {
-  IconDarkOutlineMedium, IconFollowsystemOutlineMedium, IconLightOutlineMedium,
+  IconDarkOutlineMedium, IconFollowsystemOutlineMedium, IconLightOutlineMedium, Switch,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ThemePreference } from '../theme-settings.ts'
@@ -20,6 +20,8 @@ import css from './AppearanceRow.module.css'
 export interface AppearanceRowInjected {
   /** Switch the theme preference. */
   setTheme: (id: ThemePreference) => void
+  /** Enable or disable decorative interface motion. */
+  setMotionEnabled: (enabled: boolean) => void
 }
 
 /** Full component props: runtime share + store share + locale seat + injected face. */
@@ -39,8 +41,10 @@ const CUBES: readonly { id: ThemePreference; labelKey: ThemeKey; Icon: typeof Ic
  * @param props - composed slot props.
  * @returns the row element tree.
  */
-export function AppearanceRow({ t, setTheme, useStore }: AppearanceRowComponentProps) {
+export function AppearanceRow({ t, setTheme, setMotionEnabled, useStore }: AppearanceRowComponentProps) {
   const preference = useStore(s => s.preference)
+  const motionEnabled = useStore(s => s.motionEnabled)
+  const motionDescriptionId = 'appearance-motion-description'
   return (
     <div className={css.group}>
       <div className={css.title}>{t('appearance.title')}</div>
@@ -57,6 +61,18 @@ export function AppearanceRow({ t, setTheme, useStore }: AppearanceRowComponentP
             {t(labelKey)}
           </button>
         ))}
+      </div>
+      <div className={css.motionRow}>
+        <div className={css.motionCopy}>
+          <div className={css.motionTitle}>{t('appearance.motion.title')}</div>
+          <div id={motionDescriptionId} className={css.motionDescription}>{t('appearance.motion.description')}</div>
+        </div>
+        <Switch
+          checked={motionEnabled}
+          onChange={setMotionEnabled}
+          label={t('appearance.motion.title')}
+          describedBy={motionDescriptionId}
+        />
       </div>
     </div>
   )

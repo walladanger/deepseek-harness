@@ -1,14 +1,19 @@
 // The composer remains in ConversationRoot so switching out of the blank-draft
 // phase does not remount its textarea.
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { ReactNode, Ref } from 'react'
+import { useGSAP } from '@gsap/react'
+import { gsap } from 'gsap'
+import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import {
   FISH_LOGO_PATH, FISH_LOGO_VIEWBOX, IconChevronDownOutlineRegular, IconFolderCloseRegular, IconFolderOpenRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
 import type { ConversationContentProps } from '../contract/slots.ts'
 import css from './HeroShell.module.css'
+
+gsap.registerPlugin(useGSAP)
 
 /** The owner's locale seat type, passed to hero chrome as a plain prop. */
 type HeroTranslate = ConversationContentProps['t']
@@ -67,9 +72,13 @@ export interface HeroShellProps {
   t: HeroTranslate
   /** Authorized renderer for the hero brand-mark slot. */
   renderSlot: ConversationContentProps['renderSlot']
-  /** Text shown instead of the default headline and preview badge. */
+  /** Text shown instead of the default headline. */
   headline?: string | undefined
-  /** Overlay content after the stack (modals). */
+  /** Whether the blank home is visible around the composer. */
+  active: boolean
+  /** Whether decorative motion may run. */
+  motionEnabled: boolean
+  /** Resident workspace and composer content. */
   children?: ReactNode
 }
 
@@ -127,21 +136,139 @@ function HeroFish({ hovering }: { hovering: boolean }) {
 }
 
 /**
- * Render the hero chrome (headline only; no composer, no workspace row).
+ * Render the no-session home experience around the resident composer.
  * @param props - see {@link HeroShellProps}.
  * @returns the centered hero element tree.
  */
-export function HeroShell({ t, renderSlot, headline, children }: HeroShellProps) {
+export function HeroShell({ t, renderSlot, headline, active, motionEnabled, children }: HeroShellProps) {
   const [hovering, setHovering] = useState(false)
+  const [openAccordion, setOpenAccordion] = useState('models')
+  const [feedbackIndex, setFeedbackIndex] = useState(0)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const workflowRef = useRef<HTMLElement>(null)
+  const workflowRailRef = useRef<HTMLDivElement>(null)
+  const capabilities = [
+    { id: 'context', title: t('home.capability.context.title'), body: t('home.capability.context.body'), size: 'wide' },
+    { id: 'routing', title: t('home.capability.routing.title'), body: t('home.capability.routing.body'), size: 'compact' },
+    { id: 'teams', title: t('home.capability.teams.title'), body: t('home.capability.teams.body'), size: 'compact' },
+    { id: 'control', title: t('home.capability.control.title'), body: t('home.capability.control.body'), size: 'wide' },
+  ] as const
+  const accordions = [
+    { id: 'models', title: t('home.accordion.models.title'), body: t('home.accordion.models.body') },
+    { id: 'agents', title: t('home.accordion.agents.title'), body: t('home.accordion.agents.body') },
+    { id: 'tools', title: t('home.accordion.tools.title'), body: t('home.accordion.tools.body') },
+  ] as const
+  const workflowSteps = [
+    { id: 'compose', index: '01', title: t('home.workflow.compose.title'), body: t('home.workflow.compose.body') },
+    { id: 'coordinate', index: '02', title: t('home.workflow.coordinate.title'), body: t('home.workflow.coordinate.body') },
+    { id: 'deliver', index: '03', title: t('home.workflow.deliver.title'), body: t('home.workflow.deliver.body') },
+  ] as const
+  const feedback = [
+    { id: 'builder', quote: t('home.feedback.builder.quote'), role: t('home.feedback.builder.role') },
+    { id: 'operator', quote: t('home.feedback.operator.quote'), role: t('home.feedback.operator.role') },
+    { id: 'reviewer', quote: t('home.feedback.reviewer.quote'), role: t('home.feedback.reviewer.role') },
+  ] as const
+
+  useGSAP((_context, contextSafe) => {
+    const root = rootRef.current
+    if (!active || !motionEnabled || root === null || typeof window.matchMedia !== 'function') return
+    const scroller = root.closest<HTMLElement>('[data-conversation-scroll]')
+    if (scroller === null) return
+    gsap.registerPlugin(ScrollTrigger)
+    const intro = gsap.timeline({ defaults: { duration: 0.9, ease: 'power3.out' } })
+    intro
+      .fromTo('[data-home-nav]', { y: -24, opacity: 0 }, { y: 0, opacity: 1 })
+      .fromTo('[data-home-intro]', { y: 54, opacity: 0 }, { y: 0, opacity: 1, stagger: 0.1 }, '-=0.55')
+    gsap.to('[data-home-marquee]', { xPercent: -50, duration: 22, ease: 'none', repeat: -1 })
+    gsap.utils.toArray<HTMLElement>('[data-home-reveal]', root).forEach((element) => {
+      gsap.fromTo(element, { y: 48, opacity: 0, scale: 0.97 }, {
+        y: 0,
+        opacity: 1,
+        scale: 1,
+        duration: 0.8,
+        ease: 'power3.out',
+        scrollTrigger: { trigger: element, scroller, start: 'top 88%' },
+      })
+    })
+    gsap.fromTo(gsap.utils.toArray<HTMLElement>('[data-home-word]', root), { opacity: 0.16 }, {
+      opacity: 1,
+      stagger: 0.08,
+      ease: 'none',
+      scrollTrigger: {
+        trigger: '[data-home-workflow-copy]', scroller, start: 'top 76%', end: 'bottom 36%', scrub: true,
+      },
+    })
+    const media = gsap.matchMedia()
+    media.add('(min-width: 768px)', () => {
+      if (workflowRef.current === null || workflowRailRef.current === null) return
+      ScrollTrigger.create({
+        trigger: workflowRef.current,
+        scroller,
+        start: 'top top+=64',
+        end: 'bottom bottom-=96',
+        pin: workflowRailRef.current,
+        pinSpacing: false,
+      })
+    })
+    const hoverCards = window.matchMedia('(hover: hover)').matches
+      ? gsap.utils.toArray<HTMLElement>('[data-home-card]', root)
+      : []
+    const cleanups = hoverCards.map((card) => {
+      const enter = contextSafe((): void => { gsap.to(card, { scale: 1.015, duration: 0.3, ease: 'power2.out' }) })
+      const move = contextSafe((event: PointerEvent): void => {
+        const bounds = card.getBoundingClientRect()
+        gsap.to(card, {
+          rotateX: ((event.clientY - bounds.top) / bounds.height - 0.5) * -3,
+          rotateY: ((event.clientX - bounds.left) / bounds.width - 0.5) * 3,
+          transformPerspective: 900,
+          duration: 0.35,
+          ease: 'power2.out',
+          overwrite: 'auto',
+        })
+      })
+      const leave = contextSafe((): void => {
+        gsap.to(card, { scale: 1, rotateX: 0, rotateY: 0, duration: 0.45, ease: 'power3.out', overwrite: 'auto' })
+      })
+      card.addEventListener('pointerenter', enter)
+      card.addEventListener('pointermove', move)
+      card.addEventListener('pointerleave', leave)
+      return () => {
+        card.removeEventListener('pointerenter', enter)
+        card.removeEventListener('pointermove', move)
+        card.removeEventListener('pointerleave', leave)
+      }
+    })
+    ScrollTrigger.refresh()
+    return () => {
+      media.revert()
+      cleanups.forEach(cleanup => { cleanup() })
+    }
+  }, { scope: rootRef, dependencies: [active, motionEnabled], revertOnUpdate: true })
+
+  const moveFeedback = (direction: -1 | 1): void => {
+    setFeedbackIndex(current => (current + direction + feedback.length) % feedback.length)
+  }
+  const slide = feedback[feedbackIndex] ?? feedback[0]
   return (
-    <div className={css.root}>
-      <div className={css.stack}>
+    <div ref={rootRef} className={active ? css.root : css.composerOnly} data-motion={active ? (motionEnabled ? 'full' : 'reduced') : undefined}>
+      {active && <>
+      <nav className={css.nav} data-home-nav="" aria-label="DeepSeek Harness">
+        <a className={css.brand} href="#home-top" aria-label="DeepSeek Harness">DeepSeek Harness</a>
+        <div className={css.navLinks}>
+          <a href="#home-capabilities">{t('home.capabilities.eyebrow')}</a>
+          <a href="#home-workflow">{t('home.workflow.eyebrow')}</a>
+          <a href="#home-feedback">{t('home.feedback.eyebrow')}</a>
+        </div>
+        <a className={css.navAction} href="#home-composer">{t('home.cta.action')}</a>
+      </nav>
+      <div id="home-top" className={css.stack}>
+        <p className={css.eyebrow} data-home-intro="">{t('home.eyebrow')}</p>
         <div className={css.headline}>
           {/* figma 34:10412: fish 34×25 leading the headline, gap 10. */}
           <span
             className={css.fishHitbox}
             onPointerEnter={(event) => {
-              if (event.pointerType !== 'touch'
+              if (motionEnabled && event.pointerType !== 'touch'
                 && window.matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)').matches) {
                 setHovering(true)
               }
@@ -149,20 +276,127 @@ export function HeroShell({ t, renderSlot, headline, children }: HeroShellProps)
             onPointerLeave={() => { setHovering(false) }}
           >
             {renderSlot('conversation.hero.brand.mark', { size: 34 }, {
-              fallback: <HeroFish hovering={hovering} />,
+              fallback: <HeroFish hovering={motionEnabled && hovering} />,
             })}
           </span>
-          <span className={css.titleGroup}>
-            {/* Own element: keeps the headline text addressable apart from the badge. */}
-            <span>{headline ?? t('hero.headline')}</span>
-            {headline === undefined && <span className={css.previewBadge}>{t('hero.preview')}</span>}
-          </span>
+          <h1 className={css.titleGroup} data-home-intro="">{headline ?? t('hero.headline')}</h1>
         </div>
         <div className={css.body}>
-          {/* The composer remains mounted outside this component. */}
+          <p className={css.heroCopy} data-home-intro="">{t('home.description')}</p>
         </div>
       </div>
-      {children}
+      </>}
+      <div id={active ? 'home-composer' : undefined} className={active ? css.composerDock : css.composerOnly}>{children}</div>
+      {active && <>
+      <a className={css.scrollCue} href="#home-capabilities" data-home-intro="">{t('home.capabilities.eyebrow')}</a>
+
+      <div className={css.marquee} aria-hidden="true">
+        <div className={css.marqueeTrack} data-home-marquee="">
+          {[0, 1].map(group => (
+            <div key={group} className={css.marqueeGroup}>
+              {[0, 1, 2, 3].map(item => <span key={item}>{t('home.marquee')}</span>)}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <section id="home-capabilities" className={css.section} aria-labelledby="capabilities-title">
+        <div className={css.sectionHeading} data-home-reveal="">
+          <p>{t('home.capabilities.eyebrow')}</p>
+          <h2 id="capabilities-title">{t('home.capabilities.title')}</h2>
+        </div>
+        <div className={css.bento}>
+          {capabilities.map(capability => (
+            <article
+              key={capability.id}
+              className={capability.size === 'wide' ? css.bentoWide : css.bentoCompact}
+              data-home-card=""
+              data-home-reveal=""
+            >
+              <div>
+                <h3>{capability.title}</h3>
+                <p>{capability.body}</p>
+              </div>
+            </article>
+          ))}
+        </div>
+
+        <div className={css.accordionBlock} data-home-reveal="">
+          <h3>{t('home.accordion.title')}</h3>
+          <div className={css.accordions}>
+            {accordions.map(item => {
+              const expanded = openAccordion === item.id
+              return (
+                <article key={item.id} className={expanded ? css.accordionOpen : css.accordionClosed}>
+                  <button
+                    type="button"
+                    aria-expanded={expanded}
+                    aria-controls={`home-accordion-${item.id}`}
+                    onClick={() => { setOpenAccordion(expanded ? '' : item.id) }}
+                  >
+                    <span>{item.title}</span>
+                    <span aria-hidden="true">{expanded ? '−' : '+'}</span>
+                  </button>
+                  <p id={`home-accordion-${item.id}`} hidden={!expanded}>{item.body}</p>
+                </article>
+              )
+            })}
+          </div>
+        </div>
+      </section>
+
+      <section id="home-workflow" ref={workflowRef} className={css.workflow} aria-labelledby="workflow-title">
+        <div ref={workflowRailRef} className={css.workflowRail}>
+          <p>{t('home.workflow.eyebrow')}</p>
+          <h2 id="workflow-title">{t('home.workflow.title')}</h2>
+          <p className={css.workflowCopy} data-home-workflow-copy="">
+            {t('home.workflow.body').split(/\s+/u).map((word, index) => (
+              <span key={`${word}-${index}`} data-home-word="">{word}{' '}</span>
+            ))}
+          </p>
+        </div>
+        <div className={css.workflowCards}>
+          {workflowSteps.map(step => (
+            <article key={step.id} data-home-card="" data-home-reveal="">
+              <span>{step.index}</span>
+              <h3>{step.title}</h3>
+              <p>{step.body}</p>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      <section id="home-feedback" className={css.feedback} aria-labelledby="feedback-title">
+        <div className={css.feedbackHeading} data-home-reveal="">
+          <p>{t('home.feedback.eyebrow')}</p>
+          <h2 id="feedback-title">{t('home.feedback.title')}</h2>
+        </div>
+        <div className={css.feedbackCarousel} data-home-reveal="">
+          <div aria-live="polite" aria-atomic="true">
+            <div className={css.carouselSlide} key={slide.id}>
+              <p>{slide.quote}</p>
+              <footer>{slide.role}</footer>
+            </div>
+          </div>
+          <div className={css.carouselControls}>
+            <span>{feedbackIndex + 1} / {feedback.length}</span>
+            <button type="button" onClick={() => { moveFeedback(-1) }} aria-label={t('home.feedback.previous')}>‹</button>
+            <button type="button" onClick={() => { moveFeedback(1) }} aria-label={t('home.feedback.next')}>›</button>
+          </div>
+        </div>
+      </section>
+
+      <section className={css.cta} data-home-reveal="" aria-labelledby="home-cta-title">
+        <p>{t('home.eyebrow')}</p>
+        <h2 id="home-cta-title">{t('home.cta.title')}</h2>
+        <p>{t('home.cta.body')}</p>
+        <a href="#home-composer">{t('home.cta.action')}</a>
+      </section>
+
+      <footer className={css.footer}>
+        <span>DeepSeek Harness</span>
+      </footer>
+      </>}
     </div>
   )
 }

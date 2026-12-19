@@ -1,82 +1,115 @@
-/* NEW SESSION hero (figma Input_Bottom 75:8208): fish + title, workspace chip
-   above the shared InputBar card. The input itself is InputBar — only stack
-   geometry and the chip live here. */
+/* Cinematic blank-session home. The resident composer stays owned by ConversationRoot. */
 
 .root {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  min-width: 0;
-  padding: 0 24px;
-}
+  --home-inline: clamp(20px, 5vw, 72px);
+  --home-max: 1440px;
 
-/* Cap matches the InputBar card. Glow may paint past the sides. */
-.stack {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  /* figma 75:8208: 12 between title block / workspace / card. */
-  gap: 12px;
+  position: relative;
   width: 100%;
-  max-width: var(--dsh-composer-card-max-width);
-  overflow: visible;
-}
-
-/* figma 34:10411: fish + title, gap 10, centered; 26/32 wt500. The preview
-   badge is a product addition outside that source: a mono superscript pill
-   riding the title's top-right. */
-.headline {
-  display: flex;
-  /* Overflow-driven: the fish and the title group are two wrap units sharing
-     one centered line while they fit; squeezed, the fish takes its own line
-     above the group. No breakpoint. */
-  flex-wrap: wrap;
-  column-gap: 10px;
-  /* Wrapped, the fish sits on its own line; more air than the 10px side gap
-     keeps it reading as a mark above the title, not a squeezed inline glyph. */
-  row-gap: 12px;
-  align-items: center;
-  justify-content: center;
-  font-size: 26px;
-  line-height: 32px;
-  font-weight: 500;
-  color: var(--dsw-alias-label-primary);
-}
-
-/* Title text + badge as one wrap unit so the title never breaks mid-text with
-   the badge stranded beside a fragment. When the badge no longer fits beside
-   the title it wraps to its own centered line below; while both fit, the group
-   is content-sized and centering is a no-op, keeping the superscript snug. */
-.titleGroup {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  /* Superscript sits 7 from the title. */
-  column-gap: 7px;
-  row-gap: 4px;
   min-width: 0;
+  overflow-x: clip;
+  color: var(--dsw-alias-label-primary);
+  font-family: Satoshi, var(--ds-font-family-text);
 }
 
-.previewBadge {
-  align-self: flex-start;
-  margin-top: 2px;
-  padding: 1px 7px 0;
-  border: 0.5px solid var(--dsw-alias-interactive-bg-hover);
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--dsw-alias-state-business-tertiary);
-  color: var(--dsw-alias-label-primary-bluish);
-  font-family: var(--ds-font-family-code);
-  font-size: 12px;
-  line-height: 18px;
+.root a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.nav {
+  position: sticky;
+  top: 16px;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 18px;
+  width: min(calc(100% - 2 * var(--home-inline)), 1080px);
+  min-height: 56px;
+  margin: 16px auto 0;
+  padding: 8px 10px 8px 18px;
+  border: 0;
+  border-radius: var(--dsw-radius-xl);
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 84%, transparent);
+  box-shadow: var(--dsw-elevation-panel);
+  backdrop-filter: blur(20px);
+}
+
+.brand {
+  overflow: hidden;
+  font-size: 13px;
   font-weight: 500;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* Keep hover detection on a stationary box while the fallback mark moves
-   within it. A slot occupant styles and animates its own mark. */
+.navLinks {
+  display: flex;
+  align-items: center;
+  gap: clamp(14px, 2vw, 28px);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+
+.navAction,
+.cta > a {
+  justify-self: end;
+  padding: 10px 15px;
+  border: 1px solid var(--dsw-alias-label-primary);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-bg-base) !important;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: clamp(540px, 70svh, 820px);
+  padding: clamp(96px, 14vw, 180px) var(--home-inline) 24px;
+  text-align: center;
+}
+
+.eyebrow,
+.sectionHeading > p,
+.workflowRail > p:first-child,
+.feedbackHeading > p,
+.cta > p:first-child {
+  margin: 0 0 22px;
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+  line-height: 16px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.headline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  width: min(72rem, 100%);
+  font-size: clamp(52px, 8vw, 116px);
+  font-weight: 500;
+  line-height: 0.9;
+  letter-spacing: -0.065em;
+  text-wrap: balance;
+}
+
+.titleGroup {
+  max-width: 16ch;
+  margin: 0;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+
 .fishHitbox {
   display: inline-flex;
   flex: none;
@@ -84,71 +117,393 @@
   justify-content: center;
 }
 
-/* The swim morph's curves poke slightly past the viewBox edges, so clipping
-   would slice the tail mid-wag. The hero mark stays in the same primary ink
-   as its headline. */
 .fish {
   display: block;
   overflow: visible;
   transform-origin: 50% 60%;
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-state-business-primary);
 }
 
-/* Hover swim: a slow continuous sway about the body center — the head
-   (left) lifts as the whale rises, then settles back with a small
-   counter-tilt, like treading water. Negative rotation = head up (the head
-   is the left half; origin 50% 60%). */
 @keyframes hero-fish-swim {
   0%,
-  100% {
-    transform: none;
-  }
-
-  35% {
-    transform: rotate(-4deg) translate(-0.4px, -0.9px);
-  }
-
-  70% {
-    transform: rotate(1.6deg) translate(0.3px, 0.2px);
-  }
+  100% { transform: none; }
+  35% { transform: rotate(-4deg) translate(-0.4px, -0.9px); }
+  70% { transform: rotate(1.6deg) translate(0.3px, 0.2px); }
 }
 
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .fishHitbox:hover .fish {
+  .root[data-motion='full'] .fishHitbox:hover .fish {
     animation: hero-fish-swim 1.6s ease-in-out infinite;
+  }
+
+  .navLinks a:hover,
+  .scrollCue:hover {
+    color: var(--dsw-alias-label-primary);
+  }
+
+  .bento article:hover,
+  .workflowCards article:hover {
+    border-color: var(--dsw-alias-border-l4);
   }
 }
 
-/* Workspace row sits 12px above the input card (figma y80 → y112). */
 .body {
+  width: min(620px, 100%);
+  margin-top: 28px;
+}
+
+.heroCopy {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: clamp(16px, 2vw, 20px);
+  line-height: 1.5;
+  text-wrap: balance;
+}
+
+.composerDock {
+  position: relative;
+  z-index: 2;
+  width: min(920px, calc(100% - 2 * var(--home-inline)));
+  margin: -16px auto 0;
+}
+
+.scrollCue {
+  display: block;
+  width: max-content;
+  margin: 34px auto 84px;
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.marquee {
+  width: 100%;
+  overflow: hidden;
+  border-block: 1px solid var(--dsw-alias-border-l1);
+}
+
+.marqueeTrack,
+.marqueeGroup {
+  display: flex;
+  width: max-content;
+}
+
+.marqueeGroup span {
+  padding: 20px clamp(28px, 4vw, 64px);
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.section,
+.feedback,
+.cta,
+.footer {
+  width: min(calc(100% - 2 * var(--home-inline)), var(--home-max));
+  margin-inline: auto;
+}
+
+.section {
+  padding-block: clamp(112px, 14vw, 196px);
+  scroll-margin-top: 88px;
+}
+
+.sectionHeading,
+.feedbackHeading {
+  display: grid;
+  grid-template-columns: minmax(160px, 0.35fr) minmax(0, 1fr);
+  gap: 32px;
+  align-items: start;
+  margin-bottom: 64px;
+}
+
+.sectionHeading h2,
+.feedbackHeading h2,
+.workflowRail h2,
+.cta h2 {
+  margin: 0;
+  font-size: clamp(42px, 6vw, 86px);
+  font-weight: 500;
+  line-height: 0.96;
+  letter-spacing: -0.055em;
+  text-wrap: balance;
+}
+
+.bento {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-flow: dense;
+  gap: 12px;
+}
+
+.bento article,
+.workflowCards article {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  justify-content: space-between;
+  min-height: 340px;
+  padding: clamp(24px, 3vw, 42px);
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-xl);
+  background:
+    linear-gradient(145deg, color-mix(in srgb, var(--dsw-alias-state-business-primary) 8%, transparent), transparent 52%),
+    var(--dsw-alias-bg-layer-1);
+  transform-style: preserve-3d;
+}
+
+.bentoWide { grid-column: span 7; }
+.bentoCompact { grid-column: span 5; }
+
+.workflowCards article > span {
+  color: var(--dsw-alias-label-caption);
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+
+.bento h3,
+.workflowCards h3 {
+  max-width: 12ch;
+  margin: 0 0 14px;
+  font-size: clamp(26px, 3.4vw, 48px);
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.045em;
+}
+
+.bento p,
+.workflowCards p {
+  max-width: 48ch;
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.accordionBlock {
+  margin-top: 80px;
+}
+
+.accordionBlock > h3 {
+  margin: 0 0 24px;
+  font-size: 18px;
+  font-weight: 500;
+}
+
+.accordions {
+  display: flex;
+  gap: 10px;
+  min-height: 260px;
+}
+
+.accordions article {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
-  overflow: visible;
+  padding: 22px;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-bg-layer-1);
+  transition: flex-basis 360ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.body > * {
-  position: relative;
-  z-index: 1;
+.accordionOpen { flex: 4 1 0; }
+.accordionClosed { flex: 1 1 0; }
+
+.accordions button {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 18px;
+  text-align: left;
+  cursor: pointer;
 }
 
-/* Must beat `.body > :not(.glow)` specificity so the open Menu (and its
-   right-hand submenu) paints above the InputBar card. */
-.body > .workspaceRow {
-  z-index: 10;
+.accordions p {
+  max-width: 44ch;
+  margin: auto 0 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.accordionClosed p {
+  display: none;
+}
+
+.workflow {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  gap: clamp(48px, 8vw, 120px);
+  width: min(calc(100% - 2 * var(--home-inline)), var(--home-max));
+  margin-inline: auto;
+  padding-block: clamp(96px, 13vw, 180px);
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
+  scroll-margin-top: 88px;
+}
+
+.workflowRail {
+  align-self: start;
+}
+
+.workflowCopy {
+  max-width: 42ch;
+  margin: 32px 0 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: clamp(17px, 2vw, 22px);
+  line-height: 1.55;
+}
+
+.workflowCards {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-top: 80px;
+}
+
+.workflowCards article {
+  min-height: 420px;
+}
+
+.workflowCards article:nth-child(2) {
+  margin-inline: clamp(0px, 4vw, 72px) 0;
+}
+
+.workflowCards article:nth-child(3) {
+  margin-inline: clamp(0px, 8vw, 144px) 0;
+}
+
+.feedback {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  gap: clamp(40px, 8vw, 120px);
+  padding-block: clamp(112px, 14vw, 196px);
+  scroll-margin-top: 88px;
+}
+
+.feedbackHeading {
+  display: block;
+  margin: 0;
+}
+
+.feedbackCarousel {
+  align-self: end;
+  min-width: 0;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.carouselSlide {
+  min-height: 260px;
+  margin: 0;
+  padding-block: 34px;
+}
+
+.root[data-motion='full'] .carouselSlide {
+  animation: feedback-enter 420ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes feedback-enter {
+  from { opacity: 0; transform: translateY(18px); }
+  to { opacity: 1; transform: none; }
+}
+
+.carouselSlide > p {
+  margin: 0;
+  font-size: clamp(28px, 4vw, 52px);
+  line-height: 1.08;
+  letter-spacing: -0.04em;
+}
+
+.carouselSlide footer {
+  margin-top: 28px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+}
+
+.carouselControls {
   display: flex;
   align-items: center;
-  min-width: 0;
-  /* figma 75:8208 workspace row: px 8 above the card. */
-  padding-left: 8px;
+  gap: 10px;
+  padding-block: 16px;
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
 }
 
-/* Folder + label + chevron — transparent at rest; fill only on hover / open.
-   Overflow-driven degradation, no breakpoint: the label shrinks with an
-   ellipsis down to nothing, so folder and chevron always sit snug against
-   whatever text remains — full text, ellipsized text, or none. */
+.carouselControls > span {
+  margin-right: auto;
+  color: var(--dsw-alias-label-caption);
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+}
+
+.carouselControls button {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 50%;
+  corner-shape: round;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.cta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: clamp(90px, 12vw, 160px) var(--home-inline);
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-xl);
+  background:
+    radial-gradient(circle at 50% 0%, color-mix(in srgb, var(--dsw-alias-state-business-primary) 20%, transparent), transparent 54%),
+    var(--dsw-alias-bg-layer-1);
+  text-align: center;
+}
+
+.cta h2 {
+  max-width: 10ch;
+}
+
+.cta > p:nth-of-type(2) {
+  max-width: 52ch;
+  margin: 28px 0 34px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+.cta > a {
+  justify-self: auto;
+}
+
+.footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  padding-block: 30px;
+  color: var(--dsw-alias-label-caption);
+  font-family: var(--ds-font-family-code);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* Workspace chip kept beside the resident composer. */
 .workspace {
   display: inline-flex;
   align-items: center;
@@ -156,13 +511,14 @@
   max-width: min(100%, 360px);
   min-height: 28px;
   padding: 0 8px;
-  border: none;
+  border: 0;
   border-radius: var(--dsw-radius-sm);
   background: transparent;
   color: var(--dsw-alias-label-primary);
+  font: inherit;
   font-size: 13px;
-  line-height: 20px;
   font-weight: 500;
+  line-height: 20px;
   cursor: pointer;
 }
 
@@ -176,16 +532,13 @@
   }
 }
 
-/* Locked form (bound guidance state): a static echo — no hover feedback, no
-   pointer affordance; label keeps full contrast. */
-.workspace:disabled {
-  cursor: default;
+.folder,
+.chevron {
+  flex: none;
 }
 
-.folder {
-  flex: none;
-  color: var(--dsw-alias-label-primary);
-}
+.folder { color: var(--dsw-alias-label-primary); }
+.chevron { color: var(--dsw-alias-label-caption); }
 
 .workspaceLabel {
   min-width: 0;
@@ -194,44 +547,78 @@
   white-space: nowrap;
 }
 
-.chevron {
-  flex: none;
-  color: var(--dsw-alias-label-caption);
+.composerOnly {
+  display: contents;
 }
 
-/* Dialog field: 44 tall on the modal's 332 content column, hairline
-   border, pad 14/7, 14/22 wt400 primary text, caption placeholder. Focus
-   keeps the resting border (design shows no focus ring). */
-.modalInput {
-  box-sizing: border-box;
-  width: 100%;
-  height: 44px;
-  padding: 7px 14px;
-  border: 0.5px solid var(--dsw-alias-border-l4);
-  border-radius: var(--dsw-radius-lg);
-  outline: none;
-  background: transparent;
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 22px;
-  color: var(--dsw-alias-label-primary);
+.root[data-motion='reduced'] *,
+.root[data-motion='reduced'] *::before,
+.root[data-motion='reduced'] *::after {
+  scroll-behavior: auto !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
 }
 
-.modalInput::placeholder {
-  color: var(--dsw-alias-label-caption);
+@media (max-width: 767px) {
+  .root { --home-inline: 18px; }
+
+  .nav {
+    grid-template-columns: minmax(0, 1fr) auto;
+    width: calc(100% - 24px);
+  }
+
+  .navLinks { display: none; }
+
+  .stack {
+    min-height: 560px;
+    padding-top: 104px;
+  }
+
+  .headline {
+    align-items: flex-start;
+    font-size: clamp(48px, 15vw, 68px);
+  }
+
+  .fishHitbox { margin-top: 8px; }
+  .composerDock { width: calc(100% - 24px); }
+
+  .sectionHeading,
+  .feedback,
+  .workflow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sectionHeading { gap: 0; }
+  .bento { grid-template-columns: minmax(0, 1fr); }
+  .bentoWide,
+  .bentoCompact { grid-column: auto; }
+  .bento article { min-height: 300px; }
+
+  .accordions {
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .accordions article { flex: none; }
+  .workflow { gap: 42px; }
+  .workflowRail { transform: none !important; }
+  .workflowCards { padding-top: 0; }
+  .workflowCards article { min-height: 340px; }
+  .workflowCards article:nth-child(n) { margin-inline: 0; }
+
+  .feedback { gap: 54px; }
+  .carouselSlide { min-height: 300px; }
+  .footer { flex-direction: column; }
 }
 
-.modalInput:disabled {
-  color: var(--dsw-alias-label-dimmed);
-}
-
-.modalAction {
-  min-width: 72px;
-}
-
-.modalError {
-  margin-top: 8px;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--dsw-alias-state-error-primary);
+@media (prefers-reduced-motion: reduce) {
+  .root *,
+  .root *::before,
+  .root *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

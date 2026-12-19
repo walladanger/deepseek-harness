@@ -907,6 +907,8 @@ export interface ExcelLimits {
 export interface Config {
   /** Browser palette preference. */
   preference: Volatile<ThemePreference>
+  /** Whether decorative interface motion is enabled. */
+  motionEnabled: Volatile<boolean>
   /** Browser font size in pixels. */
   fontSize: Volatile<number>
   /** Code-block font size in pixels. */

@@ -154,8 +154,18 @@ function mount(
     entryActions?: boolean
     /** Isolate header capability checks from the composer's required layout observers. */
     headerOnly?: boolean
+    /** Theme motion preference handed to the slot hooks; enabled when omitted. */
+    motionEnabled?: boolean
+    /** Whether the browser reports `prefers-reduced-motion: reduce`. */
+    reducedMotion?: boolean
   } = {},
 ) {
+  const themeStandardProps = themeHooks(
+    options.motionEnabled === undefined ? {} : { motionEnabled: options.motionEnabled },
+  )
+  const responsiveStandardProps = responsiveHooks({
+    matches: query => options.reducedMotion === true && query.includes('prefers-reduced-motion'),
+  })
   const sessionId = 'sessionId' in options ? options.sessionId : SID
   const root = sid('root')
   const parent = sid('parent')
@@ -249,7 +259,7 @@ function mount(
           useTrajectory={useTrajectory}
           useSessions={props.useSessions}
           usePanelInfo={props.usePanelInfo}
-          useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource}
+          useContextMenu={contextMenuHook()} {...responsiveStandardProps} {...themeStandardProps} useResource={useResource}
           useSessionStatus={useSessionStatus}
           useSessionRetainInfo={() => undefined}
           useWorkspaces={props.useWorkspaces}
@@ -281,7 +291,7 @@ function mount(
           useTrajectory={useTrajectory}
           useSessions={props.useSessions}
           usePanelInfo={props.usePanelInfo}
-          useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource}
+          useContextMenu={contextMenuHook()} {...responsiveStandardProps} {...themeStandardProps} useResource={useResource}
           useSessionStatus={useSessionStatus}
           useSessionRetainInfo={() => undefined}
           useWorkspaces={props.useWorkspaces}
@@ -305,7 +315,7 @@ function mount(
         <InputBar
           sessionId={SID}
           SessionProvider={({ children }) => children}
-          useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource}
+          useContextMenu={contextMenuHook()} {...responsiveStandardProps} {...themeStandardProps} useResource={useResource}
           useSession={useSession}
           useConversation={useConversation}
           useSessions={props.useSessions}
@@ -374,7 +384,7 @@ function mount(
       useSessions: bindSnapshotSelector(sessions),
       usePanelInfo: selector => selector({ activePanelId: null }),
       useContextMenu: contextMenuHook(),
-      ...responsiveHooks(), ...themeHooks(),
+      ...responsiveStandardProps, ...themeStandardProps,
       useResource,
       useSessionStatus,
       useSessionRetainInfo: () => undefined,
@@ -410,7 +420,7 @@ function mount(
     useSessionStatus,
     useSessionRetainInfo: () => undefined,
     useContextMenu: contextMenuHook(),
-    ...responsiveHooks(), ...themeHooks(),
+    ...responsiveStandardProps, ...themeStandardProps,
     useResource,
     useWorkspaces: bindSnapshotSelector(workspaces),
     ...allowAllAccess,
@@ -435,23 +445,112 @@ function mount(
 }
 
 describe('Hero chrome', () => {
-  it('renders the English preview badge through the hero locale seat', () => {
+  it('renders the localized home experience around the resident composer', () => {
     const renderSlot = vi.fn<(key: string, owner: object, opts?: { fallback?: ReactNode }) => ReactNode>(() => null)
-    const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot as never} />)
-    expect(view.getByText('Into the Unknown')).toBeTruthy()
-    expect(view.getByText('Preview')).toBeTruthy()
+    const view = render(
+      <HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot as never} active motionEnabled={false}>
+        <div data-testid="resident-composer" />
+      </HeroShell>,
+    )
+    expect(view.getByRole('heading', { level: 1, name: 'Into the Unknown' })).toBeTruthy()
+    expect(view.getByRole('heading', { level: 2, name: 'Built for work that crosses boundaries.' })).toBeTruthy()
+    const composer = view.getByTestId('resident-composer')
+    expect(view.container.querySelector('[data-motion="reduced"]')).not.toBeNull()
     expect(renderSlot).toHaveBeenCalledOnce()
     expect(renderSlot.mock.calls[0]?.[0]).toBe('conversation.hero.brand.mark')
     // The occupant receives only the requested edge; it styles its own mark.
     expect(renderSlot.mock.calls[0]?.[1]).toEqual({ size: 34 })
     expect(renderSlot.mock.calls[0]?.[2]?.fallback).toBeTruthy()
+    view.rerender(
+      <HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot as never} active={false} motionEnabled={false}>
+        <div data-testid="resident-composer" />
+      </HeroShell>,
+    )
+    expect(view.queryByRole('heading', { name: 'Into the Unknown' })).toBeNull()
+    expect(view.getByTestId('resident-composer')).toBe(composer)
   })
 
-  it('shows an owner headline instead of the default headline and preview badge', () => {
-    const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={(() => null) as never} headline="Review demo #42" />)
+  it('shows an owner headline instead of the default headline', () => {
+    const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={(() => null) as never} headline="Review demo #42" active motionEnabled={false} />)
     expect(view.getByText('Review demo #42')).toBeTruthy()
     expect(view.queryByText('Into the Unknown')).toBeNull()
-    expect(view.queryByText('Preview')).toBeNull()
+  })
+
+  it('opens one capability accordion at a time and collapses the open panel on a second click', () => {
+    const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={(() => null) as never} active motionEnabled={false} />)
+    const models = view.getByRole('button', { name: 'Models' })
+    const agents = view.getByRole('button', { name: 'Agents' })
+    const modelsBody = view.getByText('Move between local speed and cloud depth without rewriting the workflow around either provider.')
+    expect(models.getAttribute('aria-expanded')).toBe('true')
+    expect(modelsBody.hidden).toBe(false)
+    fireEvent.click(agents)
+    expect(agents.getAttribute('aria-expanded')).toBe('true')
+    expect(models.getAttribute('aria-expanded')).toBe('false')
+    expect(modelsBody.hidden).toBe(true)
+    // The open panel closes without leaving every panel collapsed behind it.
+    fireEvent.click(agents)
+    expect(agents.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('cycles the feedback carousel in both directions and wraps around', () => {
+    const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={(() => null) as never} active motionEnabled={false} />)
+    expect(view.getByText('1 / 3')).toBeTruthy()
+    expect(view.getByText('Planning with local and cloud models')).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: 'Show next story' }))
+    expect(view.getByText('2 / 3')).toBeTruthy()
+    expect(view.getByText('Coordinating implementation and testing')).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: 'Show previous story' }))
+    expect(view.getByText('1 / 3')).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: 'Show previous story' }))
+    expect(view.getByText('3 / 3')).toBeTruthy()
+    expect(view.getByText('Reviewing a completed session')).toBeTruthy()
+  })
+
+  it('advertises full motion only while the home is active with motion enabled', () => {
+    const renderSlot = (() => null) as never
+    const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot} active motionEnabled />)
+    expect(view.container.querySelector('[data-motion="full"]')).not.toBeNull()
+    view.rerender(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot} active motionEnabled={false} />)
+    expect(view.container.querySelector('[data-motion="reduced"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-motion="full"]')).toBeNull()
+    view.rerender(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot} active={false} motionEnabled />)
+    expect(view.container.querySelector('[data-motion]')).toBeNull()
+    expect(view.queryByRole('navigation')).toBeNull()
+  })
+
+  it('swims the brand fish on hover only when motion is enabled', () => {
+    // jsdom implements no media queries; the hover gate samples one.
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })))
+    const renderSlot = ((_key: string, _owner: object, opts?: { fallback?: ReactNode }) => opts?.fallback ?? null) as never
+    const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot} active motionEnabled />)
+    const hitbox = view.container.querySelector('svg')?.parentElement
+    expect(hitbox).toBeTruthy()
+    fireEvent.pointerEnter(hitbox!, { pointerType: 'mouse' })
+    expect(view.container.querySelector('animate')).not.toBeNull()
+    fireEvent.pointerLeave(hitbox!)
+    expect(view.container.querySelector('animate')).toBeNull()
+
+    const still = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot} active motionEnabled={false} />)
+    fireEvent.pointerEnter(still.container.querySelector('svg')!.parentElement!, { pointerType: 'mouse' })
+    expect(still.container.querySelector('animate')).toBeNull()
+  })
+})
+
+describe('Hero motion preference', () => {
+  it('marks the active home for full motion by default', () => {
+    const b = mount(sessionSnapshotOf({ blank: true }))
+    expect(b.view.container.querySelector('[data-motion="full"]')).not.toBeNull()
+  })
+
+  it('reduces motion when the interface motion preference is off', () => {
+    const b = mount(sessionSnapshotOf({ blank: true }), undefined, undefined, { motionEnabled: false })
+    expect(b.view.container.querySelector('[data-motion="reduced"]')).not.toBeNull()
+    expect(b.view.container.querySelector('[data-motion="full"]')).toBeNull()
+  })
+
+  it('reduces motion when the browser prefers reduced motion even though the preference is on', () => {
+    const b = mount(sessionSnapshotOf({ blank: true }), undefined, undefined, { reducedMotion: true })
+    expect(b.view.container.querySelector('[data-motion="reduced"]')).not.toBeNull()
   })
 })
 
@@ -619,8 +718,8 @@ describe('ConversationRoot resident composer', () => {
     expect(b.slotCalls).not.toContain('conversation.session.header.utilities')
     expect(b.headerFactory).not.toHaveBeenCalled()
     expect(b.slotCalls).not.toContain('conversation.session.header.actions')
-    expect(b.view.getByText('探索未至之境')).toBeTruthy()
-    expect(b.view.getByText('预览版')).toBeTruthy()
+    expect(b.view.getByRole('heading', { level: 1, name: '探索未至之境' })).toBeTruthy()
+    expect(b.view.queryByText('预览版')).toBeNull()
     expect(b.view.queryByTestId('view-chat')).toBeNull()
     // The same machine-backed textarea is live in the hero, and the
     // persistence mirror stays bound (ConversationSession mounts chrome-hidden

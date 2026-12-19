@@ -51,6 +51,8 @@ import { todoDockEntry } from './skeleton/TodoPanel.tsx'
 import { installStopShortcut } from './stop-shortcut.ts'
 import { TRAJECTORY_VIEW_ID, resolveActiveView } from './view-selection.ts'
 import { createViewPins } from './view-pins.ts'
+// Type-only: the `useTheme` standard prop merge.
+import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import { en, ja, es, fr, de, ru, pt, NS, zh, type ConversationKey } from './locales.ts'
 import { CONVERSATION_SETTINGS_NAMESPACE, type ConversationSettings } from '../submission-settings.ts'
 
@@ -68,7 +70,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
  */
 export const inject = [
   'slots', 'sessions', 'fileUpload', 'uiSession', 'uiSession.sessionStatus', 'uiWorkspace', 'locale', 'configForms',
-  'uiResponsive',
+  'uiResponsive', 'theme',
 ]
 
 

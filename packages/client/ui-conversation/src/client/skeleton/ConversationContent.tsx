@@ -23,7 +23,7 @@ export function ConversationContent(props: ConversationContentProps) {
   const {
     sessionId, phase, hero, useSession, useSessions, useSessionStatus,
     useWorkspaces, useInput, useComposerBlock, renderSlot, renderSlotChain,
-    moveDraft, t, useFactorySlot,
+    moveDraft, t, useFactorySlot, useMediaQuery, useTheme,
   } = props
   const session = useSession(snapshot => snapshot)
   const Views = useFactorySlot('views', ConversationSessionView)
@@ -37,6 +37,8 @@ export function ConversationContent(props: ConversationContentProps) {
   // A plugin this package cannot import (ui-model-selection) says this session cannot
   // send; its reason is already localized by whoever raised it.
   const composerBlock = useComposerBlock(block => block)
+  const motionPreference = useTheme(snapshot => snapshot.motionEnabled)
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
 
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pendingWorkspaceId, setPendingWorkspaceId] = useState<WorkspaceId | undefined>()
@@ -177,10 +179,11 @@ export function ConversationContent(props: ConversationContentProps) {
 
   const composerBar = (
     <div className={clsx(css.composerStack, hero && css.composerHero)}>
-      {hero && <HeroShell t={t} renderSlot={renderSlot} headline={props.headline} />}
-      {hero && heroWorkspaceRow}
-      {zone !== undefined && renderSlot('conversation.input.dock', zone)}
-      {inputBar}
+      <HeroShell t={t} renderSlot={renderSlot} headline={props.headline} active={hero} motionEnabled={motionPreference && !reducedMotion}>
+        {hero && heroWorkspaceRow}
+        {zone !== undefined && renderSlot('conversation.input.dock', zone)}
+        {inputBar}
+      </HeroShell>
     </div>
   )
 

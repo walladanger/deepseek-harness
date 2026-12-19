@@ -12,6 +12,8 @@ export type ThemeStandardProps = Pick<GlobalStandardProps, 'useTheme'>
 export interface ThemeHookOptions {
   /** Resolved palette of the selected built-in theme; light when omitted. */
   readonly colorScheme?: 'light' | 'dark'
+  /** Decorative-motion preference; enabled when omitted. */
+  readonly motionEnabled?: boolean
 }
 
 const LIGHT: ThemeDefinition = Object.freeze({ id: 'light', colorScheme: 'light', tokens: Object.freeze({}) })
@@ -26,6 +28,7 @@ export function themeSnapshot(options: ThemeHookOptions = {}): ThemeSnapshot {
   const colorScheme = options.colorScheme ?? 'light'
   return Object.freeze({
     preference: colorScheme,
+    motionEnabled: options.motionEnabled ?? true,
     fontSizes: Object.freeze({ text: 14, code: 11, terminal: 13 }),
     fontFamilies: Object.freeze({ text: '', code: '', terminal: '' }),
     active: colorScheme === 'dark' ? DARK : LIGHT,

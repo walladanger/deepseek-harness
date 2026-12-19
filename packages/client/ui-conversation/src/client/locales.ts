@@ -7,8 +7,55 @@ export const NS = 'conversation'
 const PLAN_NEXT_ACTION_ZH = '描述你的任务以生成计划'
 const PLAN_NEXT_ACTION_EN = 'describe your task to generate plan'
 
+/** English fallback copy for the new home sections. */
+const HOME_COPY = {
+  'home.eyebrow': 'A local-first agent operating system',
+  'home.description': 'Compose local and cloud intelligence into durable workflows, visible decisions, and work you can trust.',
+  'home.marquee': 'Local models · cloud models · tools · teams · durable sessions',
+  'home.capabilities.eyebrow': 'Capabilities',
+  'home.capabilities.title': 'Built for work that crosses boundaries.',
+  'home.capability.context.title': 'Context that survives the handoff',
+  'home.capability.context.body': 'Sessions, workspaces, and decisions stay reconstructable while models and agents change.',
+  'home.capability.routing.title': 'Route by intent',
+  'home.capability.routing.body': 'Send each task to the model, runtime, and permission set that fits it.',
+  'home.capability.teams.title': 'Teams that coordinate',
+  'home.capability.teams.body': 'Delegate focused work without losing ownership, progress, or a shared source of truth.',
+  'home.capability.control.title': 'Control without friction',
+  'home.capability.control.body': 'Review tools, approvals, failures, and deliverables from one coherent operating surface.',
+  'home.accordion.title': 'One harness, three operating layers',
+  'home.accordion.models.title': 'Models',
+  'home.accordion.models.body': 'Move between local speed and cloud depth without rewriting the workflow around either provider.',
+  'home.accordion.agents.title': 'Agents',
+  'home.accordion.agents.body': 'Give every specialist a precise role, bounded authority, and the context required to finish well.',
+  'home.accordion.tools.title': 'Tools',
+  'home.accordion.tools.body': 'Connect code, files, browsers, terminals, and external services through inspectable capability seams.',
+  'home.workflow.eyebrow': 'Workflow',
+  'home.workflow.title': 'From prompt to finished work.',
+  'home.workflow.body': 'A visible execution path keeps intent, delegation, review, and delivery connected from the first message to the final artifact.',
+  'home.workflow.compose.title': 'Compose the system',
+  'home.workflow.compose.body': 'Choose the workspace, models, tools, and guardrails the work actually needs.',
+  'home.workflow.coordinate.title': 'Coordinate the run',
+  'home.workflow.coordinate.body': 'Track active agents, queued tasks, tool calls, and decisions while the work is happening.',
+  'home.workflow.deliver.title': 'Deliver with evidence',
+  'home.workflow.deliver.body': 'Return tested changes, durable artifacts, and a session record that explains what happened.',
+  'home.feedback.eyebrow': 'In practice',
+  'home.feedback.title': 'Put the harness to work.',
+  'home.feedback.builder.quote': 'Draft an implementation plan with a local model, then use a cloud model to review the tradeoffs.',
+  'home.feedback.builder.role': 'Planning with local and cloud models',
+  'home.feedback.operator.quote': 'Delegate implementation and testing as separate tasks, then review the results in the same workspace.',
+  'home.feedback.operator.role': 'Coordinating implementation and testing',
+  'home.feedback.reviewer.quote': 'Open a previous session to review the tool results and decisions behind a change.',
+  'home.feedback.reviewer.role': 'Reviewing a completed session',
+  'home.feedback.previous': 'Show previous story',
+  'home.feedback.next': 'Show next story',
+  'home.cta.title': 'Start with the work in front of you.',
+  'home.cta.body': 'Choose a workspace, describe the outcome, and let the harness assemble the right path.',
+  'home.cta.action': 'Start a session',
+} as const
+
 /** Simplified Chinese dictionary (the key-set source of truth). */
 export const zh = {
+  ...HOME_COPY,
   'quote.remove': '移除引用',
   'shortcut.newline': '换行',
   'shortcut.complementary': '使用互补的 Queue／Steer 方式',
@@ -419,6 +466,7 @@ export type ConversationKey = keyof typeof zh
 
 /** English dictionary, checked complete against the zh key set. */
 export const en = {
+  ...HOME_COPY,
   'quote.remove': 'Remove quote',
   'shortcut.newline': 'New line',
   'shortcut.complementary': 'Use the complementary Queue / Steer action',
@@ -828,6 +876,7 @@ export const en = {
 
 /** Japanese copy, checked against the English keys. */
 export const ja = {
+  ...HOME_COPY,
   'quote.remove': '引用を削除',
   'shortcut.newline': '改行',
   'shortcut.complementary': '補助のキュー / 実行中の指示変更を使用',
@@ -1235,6 +1284,7 @@ export const ja = {
 
 /** Spanish dictionary, checked against the English keys. */
 export const es = {
+  ...HOME_COPY,
   'quote.remove': 'Eliminar cotización',
   'shortcut.newline': 'Nueva linea',
   'shortcut.complementary': 'Usar la acción alternativa de poner en cola o redirigir',
@@ -1644,6 +1694,7 @@ export const es = {
 
 /** French dictionary, checked against the English keys. */
 export const fr = {
+  ...HOME_COPY,
   'quote.remove': 'Supprimer le devis',
   'shortcut.newline': 'Nouvelle ligne',
   'shortcut.complementary': 'Utiliser l’action alternative de mise en attente ou de guidage',
@@ -2053,6 +2104,7 @@ export const fr = {
 
 /** German dictionary, checked against the English keys. */
 export const de = {
+  ...HOME_COPY,
   'quote.remove': 'Zitat entfernen',
   'shortcut.newline': 'Neue Zeile',
   'shortcut.complementary': 'Die alternative Aktion zum Vormerken oder Lenken verwenden',
@@ -2462,6 +2514,7 @@ export const de = {
 
 /** Russian dictionary, checked against the English keys. */
 export const ru = {
+  ...HOME_COPY,
   'quote.remove': 'Удалить цитату',
   'shortcut.newline': 'Новая линия',
   'shortcut.complementary': 'Использовать альтернативное действие: поставить в очередь или направить',
@@ -2871,6 +2924,7 @@ export const ru = {
 
 /** Portuguese dictionary, checked against the English keys. */
 export const pt = {
+  ...HOME_COPY,
   'quote.remove': 'Remover cotação',
   'shortcut.newline': 'Nova linha',
   'shortcut.complementary': 'Usar a ação alternativa de enfileirar ou orientar',

@@ -141,6 +141,7 @@ describe('WorkspacePicker', () => {
     const beta = workspace('beta', 'Beta')
     const b = mount([alpha])
     expect(screen.queryByRole('searchbox')).toBeNull()
+    expect(screen.getByRole('menu').getAttribute('data-anchor-side')).toBe('top')
     expect(screen.getByRole('menuitem', { name: 'Alpha' })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: '添加工作区…' })).toBeTruthy()
 

@@ -681,15 +681,8 @@
    NOT absolute+transform: a transform would make this box the containing
    block for position:fixed descendants (pickers/modals), shrinking them. */
 .composerHero {
-  align-self: center;
-  /* figma 75:8208 drew 12 between all three rows; the workspace row now sits
-     8 above the card (its margin-top restores 12 under the hero chrome). */
-  gap: 8px;
-  /* Foot inside the centered box floats the stack a bit above true center. */
-  padding-bottom: 32px;
-  /* Card cap + both clearances: the hero input card lands at exactly the same
-     width as the docked composer at every viewport. */
-  width: min(calc(var(--dsh-composer-card-max-width) + 2 * var(--dsh-composer-side-clearance)), 100%);
+  gap: 0;
+  width: 100%;
   z-index: 1;
 }
 
@@ -723,7 +716,7 @@
    the tree seat matches active (sticky footer) without a Root remount. */
 .root[data-phase='hero'] :where(:scope, *) .scrollBody,
 .embeddedBody[data-content-phase='hero'] :where(:scope, *) .scrollBody {
-  justify-content: center;
+  justify-content: flex-start;
   overflow-y: auto;
 }
 

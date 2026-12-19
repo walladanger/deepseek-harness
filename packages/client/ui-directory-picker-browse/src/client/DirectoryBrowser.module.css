@@ -43,6 +43,13 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.description {
+  margin: -4px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
 /* The bar IS the editor's box in both modes: it carries the rounded outline
  * and the inner padding, the crumbs and the input sit inside it, and hovering
  * the edit zone lights the whole row rather than the remainder right of the
@@ -310,20 +317,52 @@
 .status,
 .error {
   padding: 4px;
-  /* The loading pill occupies the opposite corner while a stale status stays
-   * visible. Reserve its widest localized footprint so wrapped text cannot
-   * run underneath it on a narrow card. */
-  padding-right: 120px;
   font-size: 12px;
   line-height: 18px;
 }
 
 .status {
+  /* The loading pill occupies the opposite corner while a stale status stays
+   * visible. Reserve its widest localized footprint so wrapped text cannot
+   * run underneath it on a narrow card. */
+  padding-right: 120px;
   color: var(--dsw-alias-label-secondary);
 }
 
 .error {
   color: var(--dsw-alias-state-error-primary);
+}
+
+.errorMessage {
+  margin: 0;
+}
+
+.errorActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.errorRetry {
+  min-height: 26px;
+}
+
+.errorDetails {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.errorDetails summary {
+  cursor: pointer;
+}
+
+.errorDetails code {
+  display: block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding-top: 4px;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 /* The slow-scan indicator floats over the content's bottom-RIGHT corner on
