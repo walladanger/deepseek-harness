@@ -1,12 +1,13 @@
-/** Browser-safe panel state, the worktree request record, Remote error codes, and Host configuration of the forge panel. */
+/** Browser-safe panel state, Remote error codes, and Host configuration of the forge panel. */
 
 import type {} from '@deepseek-ai/dsh-typert-protocol'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type {
-  ChangeRequestRef, ChangeRequestSnapshot, ChangeRequestSummary, ChangeRequestUpdate, ForgeCommit, ForgeDescription, ForgeFailure,
-  ForgeReadiness, ForgeRepository, ForgeViewerFilter,
+  ChangeRequestRef, ChangeRequestSnapshot, ChangeRequestState, ChangeRequestSummary, ChangeRequestUpdate, ForgeCommit, ForgeDescription,
+  ForgeFailure, ForgeReadiness, ForgeRepository, ForgeViewerFilter, ForgeViewerOrder,
 } from '@deepseek-ai/dsh-experimental-forge/types'
 import type { SessionChangeRequest } from '@deepseek-ai/dsh-experimental-forge-session/types'
+import type { MissingSessionWorktree, SessionWorktree, SessionWorktreeRestoration } from '@deepseek-ai/dsh-experimental-worktree/types'
 
 /** Git facts for the checkout that contains the Session's current directory. */
 export interface ForgeCheckout {
@@ -31,160 +32,14 @@ export type ForgeCheckoutState =
   /** The checkout facts. */
   | { readonly state: 'ready'; readonly checkout: ForgeCheckout }
 
-/** The worktree the panel created and entered for a Session before its first step. */
-export interface ForgeSessionWorktree {
-  /** Canonical checkout directory. */
-  readonly path: string
-  /** Branch created for the checkout. */
-  readonly branch: string
-  /**
-   * Requested base: the full name of a local or remote-tracking branch, a short branch name that earlier panels
-   * recorded, or null when the checkout started from HEAD of the source checkout.
-   */
-  readonly from: string | null
-  /** Commit object name the branch started from. */
-  readonly baseCommit: string
-  /** Canonical root of the source checkout. */
-  readonly repositoryRoot: string
-}
-
-/** Payload of the `plugin:client-ui-forge/worktree` record. */
-export type WorktreeRecord =
-  /**
-   * Create a worktree before the Session's first step, starting from `from`, or from HEAD when it is null, on the
-   * branch `name`, or on a generated branch name when `name` is absent.
-   */
-  | { readonly action: 'request'; readonly from: string | null; readonly name?: string }
-  /** Withdraw the open request. */
-  | { readonly action: 'cancel' }
-  /** The requested worktree was created and became the Session's working directory. */
-  | { readonly action: 'created'; readonly worktree: ForgeSessionWorktree }
-  /** Restoration started; the checkout stays unavailable until restoration completes. */
-  | { readonly action: 'restoring' }
-  /** The recorded worktree was completely restored. */
-  | { readonly action: 'restored' }
-
-/** One open worktree request. */
-export interface ForgeWorktreeRequest {
-  /**
-   * Base: the full name of a local or remote-tracking branch, a short branch name that earlier panels recorded, or
-   * null for HEAD of the source checkout. A remote-tracking branch is fetched before each attempt that does not skip it.
-   */
-  readonly from: string | null
-  /** New branch name the user chose, which every attempt uses, or null for a generated name per attempt. */
-  readonly name: string | null
-}
-
-/** Host-only state of the `forgeWorktree` projection. */
-export interface ForgeWorktreeState {
-  /** Open request, or null without one. */
-  readonly request: ForgeWorktreeRequest | null
-  /** Created worktree, or null before creation. */
-  readonly created: ForgeSessionWorktree | null
-  /** Whether a turn has started; requests and withdrawals recorded afterwards are ignored. */
-  readonly locked: boolean
-  /** Whether a step has started; no worktree is created afterwards. */
-  readonly stepped: boolean
-  /** The Session's working directory as its log last recorded it, or null when none is recorded. */
-  readonly cwd: string | null
-  /** Whether a restoration started without a successful completion, including across reloads. */
-  readonly restoring: boolean
-}
-
-/** Why the Session's checkout cannot host a new worktree. */
-export type ForgeWorktreeBlocker =
-  /** The current directory is not inside a Git checkout. */
-  | 'not-git'
-  /** The Session's sandbox cannot write the checkout or its Git directory, as for a linked worktree outside the writable root. */
-  | 'outside-writable-root'
-  /** The Session runs read-only. */
-  | 'read-only'
-
-/** One running worktree creation. */
-export interface ForgeWorktreeCreation {
-  /**
-   * Running step: `fetch` fetches a remote base branch, `prepare` validates and creates the branch, then
-   * `checkout` writes the files.
-   */
-  readonly phase: 'fetch' | 'prepare' | 'checkout'
-  /** Branch the attempt creates. */
-  readonly branch: string
-  /** Base as the request names it, or null for HEAD. */
-  readonly from: string | null
-  /** Whether the attempt fetches its remote base branch first. */
-  readonly fetch: boolean
-  /**
-   * Whether a message waits for the creation before its turn starts. Only
-   * such a creation can be stopped, after which the message keeps waiting; a
-   * creation at the first step serves a message the Session already holds.
-   */
-  readonly held: boolean
-}
-
-/** One running restoration of the removed worktree a Session works in. */
-export interface ForgeWorktreeRestoration {
-  /** Running step: `prepare` registers the checkout again, creating a missing branch, then `checkout` writes the files. */
-  readonly phase: 'prepare' | 'checkout'
-}
-
-/** The last attempt to create the requested worktree for a message, which failed. */
-export interface ForgeWorktreeFailure {
-  /** Branch the attempt created, or null when it failed before naming one. */
-  readonly branch: string | null
-  /** Base of the attempt as the request names it, or null for HEAD. */
-  readonly from: string | null
-  /** Whether the attempt fetched, or tried to fetch, its remote base branch first. */
-  readonly fetch: boolean
-  /** Step that failed. */
-  readonly phase: 'fetch' | 'prepare' | 'checkout'
-  /** Failure text. */
-  readonly message: string
-  /** Whether the branch or the checkout directory of that name already existed, which another name avoids. */
-  readonly exists: boolean
-}
-
-/**
- * What a message waits for before its turn starts: the creation of the
- * requested worktree, or the restoration or leaving of the removed worktree
- * the Session works in.
- */
-export type ForgeWorktreeWaiting = 'creation' | 'restoration'
-
-/** The recorded worktree whose directory is missing, invalid, or incompletely restored. */
-export interface ForgeMissingWorktree {
-  /** Whether its branch exists, or null when an incomplete restoration cannot inspect it. */
-  readonly branchExists: boolean | null
-}
-
-/** Worktree facts of one Session in the panel state. */
+/** Worktree facts of one Session in the panel state, as an optional worktree service reports them; each is null without that service. */
 export interface ForgePanelWorktree {
-  /**
-   * Whether the Session can still request or withdraw a worktree: a worktree
-   * service is mounted, no turn has started, and none was created.
-   */
-  readonly editable: boolean
-  /** Why the checkout cannot host a worktree, or null when it can, before the first inspection, and after a failed one. */
-  readonly blocker: ForgeWorktreeBlocker | null
-  /** Prefix of generated branch names, the Config `worktreePrefix`, which a name the user types starts from. */
-  readonly namePrefix: string
-  /** Open request, or null without one. */
-  readonly request: ForgeWorktreeRequest | null
-  /** Created worktree, or null before creation. */
-  readonly created: ForgeSessionWorktree | null
-  /** Running creation, or null. */
-  readonly creation: ForgeWorktreeCreation | null
-  /**
-   * The last failed attempt of the creation a message waits for, or null. It
-   * clears when another attempt starts, when the request changes or is
-   * withdrawn, and when the wait ends.
-   */
-  readonly failure: ForgeWorktreeFailure | null
-  /** The created worktree the Session works in when its directory is gone, or null. */
-  readonly missing: ForgeMissingWorktree | null
+  /** The worktree the Session started in, or null without one. */
+  readonly created: SessionWorktree | null
+  /** That worktree while the Session works in it and the worktree service's last check found it missing, or null. */
+  readonly missing: MissingSessionWorktree | null
   /** Running restoration of the removed worktree, or null. */
-  readonly restoration: ForgeWorktreeRestoration | null
-  /** What a message of the Session waits for before its turn starts, or null while none waits. */
-  readonly waiting: ForgeWorktreeWaiting | null
+  readonly restoration: SessionWorktreeRestoration | null
 }
 
 /**
@@ -207,11 +62,26 @@ export type ForgeChangeRequestStatesFrame =
   | { readonly type: 'baseline'; readonly states: readonly ForgeChangeRequestListState[] }
   | { readonly type: 'changed'; readonly states: readonly ForgeChangeRequestListState[] }
 
+/** What one stream of the review page's lists reads. */
+export interface ForgeReviewQuery {
+  /** One repository to list in, read on its host only, or null for every repository the user can read on every host. */
+  readonly repository: ForgeReviewRepository | null
+  /** The states to list; each list holds up to the page size of every state, and none for no state. */
+  readonly states: readonly ChangeRequestState[]
+  /** The order each host cuts a state's change requests to the page size in. */
+  readonly order: ForgeViewerOrder
+  /** Login of the one author whose change requests to list, as a list named it, or null for every author. */
+  readonly author: string | null
+}
+
 /** One list of the review page: the latest successful read of one viewer list on one host, and the latest failure. */
 export interface ForgeReviewList {
-  /** Change requests most recently updated first, from the latest successful read, or null before the first. */
+  /**
+   * Change requests of every listed state from the latest successful read, state after state and each state in the
+   * stream's order, or null before the first.
+   */
   readonly items: readonly ChangeRequestSummary[] | null
-  /** Size of the whole list the host reported with `items`; 0 before the first successful read. */
+  /** Size of the whole list the host reported with `items`, summed over the listed states; 0 before the first successful read. */
   readonly total: number
   /** Epoch milliseconds of the read `items` come from, or null before the first successful read. */
   readonly fetchedAt: number | null
@@ -258,6 +128,20 @@ export interface ForgeReviewFrame {
 export interface ForgeReviewCountFrame {
   /** Open change requests that ask the signed-in user for a review, summed over the hosts read, or null before any count. */
   readonly reviewRequested: number | null
+}
+
+/** The hosts one forge family's provider lists change requests on. */
+export interface ForgeProviderHosts {
+  /** Forge family of the provider. */
+  readonly forge: string
+  /** Lowercase host names, in the provider's order. */
+  readonly hosts: readonly string[]
+}
+
+/** The hosts of every provider that lists change requests, as one frame. */
+export interface ForgeProviderHostsFrame {
+  /** One entry per provider, in registration order. */
+  readonly providers: readonly ForgeProviderHosts[]
 }
 
 /** One change request the review page shows in full, with its latest polling result. */
@@ -310,37 +194,6 @@ export interface ForgePanelState {
   readonly local: ForgeLocalChanges | null
 }
 
-/** Branches offered as the base of a new worktree whose names contain a query. */
-export interface ForgeWorktreeBases {
-  /** Checked-out branch, or null when HEAD is detached or its name does not contain the query. */
-  readonly current: ForgeBaseBranch | null
-  /** Default branch of each remote that names one with `refs/remotes/<remote>/HEAD`, in remote order. */
-  readonly defaults: readonly ForgeRemoteDefault[]
-  /** Other local branches, most recently committed first, at most `maxBranches`. */
-  readonly local: readonly ForgeBaseBranch[]
-  /**
-   * Remote-tracking branches of each configured remote in remote order: the remote the checked-out branch tracks,
-   * then `origin`, then the others as Git lists them. Remotes without a matching branch are left out.
-   */
-  readonly remotes: readonly ForgeRemoteBranches[]
-}
-
-/** A remote's default branch, which `refs/remotes/<remote>/HEAD` names. */
-export interface ForgeRemoteDefault extends ForgeBaseBranch {
-  /** Remote the branch belongs to; it may contain `/`. */
-  readonly remote: string
-}
-
-/** Remote-tracking branches of one remote, without its default branch. */
-export interface ForgeRemoteBranches {
-  /** Remote name such as `origin`; it may contain `/`. */
-  readonly name: string
-  /** `owner/name` of the repository a provider recognizes from the remote's URLs, else its fetch URL, or null without one. */
-  readonly repository: string | null
-  /** Branches named `<remote>/<branch>`, most recently committed first, at most `maxBranches`. */
-  readonly branches: readonly ForgeBaseBranch[]
-}
-
 /** A branch the `branch` scope can compare with. */
 export interface ForgeBaseBranch {
   /** Full ref name: `refs/heads/<branch>` or `refs/remotes/<remote>/<branch>`. */
@@ -361,7 +214,10 @@ export interface ForgeAutomaticBase {
    * for a scope with a `head`, the Session's checked-out branch, or its abbreviated HEAD commit when detached.
    */
   readonly name: string
-  /** Whether the fork point is the base commit of the worktree the Session created rather than a merge base. */
+  /**
+   * Whether the fork point is the commit the worktree the Session created started at, which stands in while that
+   * worktree has no base branch to find a merge base with.
+   */
   readonly worktree: boolean
 }
 
@@ -387,6 +243,19 @@ export interface ForgeCommitRange {
 }
 
 /**
+ * The changes of a change request up to one commit, from the merge base of its base commit with that commit: what the
+ * whole change request showed while that commit was its head. The commit need not be among the change request's listed
+ * commits, as after its branch was rewritten.
+ */
+export interface ForgeCommitsUpTo {
+  /** Full object name of the commit the changes end at. */
+  readonly upTo: string
+}
+
+/** The commits a change request view shows instead of the whole change request. */
+export type ForgeChangeCommits = ForgeCommitRange | ForgeCommitsUpTo
+
+/**
  * Which local changes a diff covers. Without `head` each reads the checkout of the Session's current directory through
  * Git. With `head`, the full ref name of a branch under `refs/heads/` or `refs/remotes/`, it reads that branch in place
  * of the checked-out one: in the worktree of the repository that has the branch checked out, where every scope applies
@@ -397,9 +266,10 @@ export type ForgeLocalScope =
   /**
    * The working tree and untracked files against a fork point: the merge base of HEAD with the `base` ref. While
    * `base` is null, a scope with a `head` uses the merge base with the commit the Session's own HEAD names; a scope
-   * without one uses the base commit of the worktree the Session created, else the merge base of HEAD with the
-   * default branch of the code host remote. With `commits`, only the changes of those commits between the fork
-   * point and HEAD, without uncommitted or untracked files.
+   * without one uses, in the worktree the Session created, the nearest commit HEAD shares with the worktree's base
+   * branch, with that branch's upstream, or with the commit the worktree started at, and elsewhere the merge base of
+   * HEAD with the default branch of the code host remote. With `commits`, only the changes of those commits between
+   * the fork point and HEAD, without uncommitted or untracked files.
    */
   | { readonly kind: 'branch'; readonly head?: string; readonly base: string | null; readonly commits: ForgeCommitRange | null }
   /** The working tree and untracked files against HEAD. */
@@ -516,7 +386,7 @@ export interface ForgeLocalWriteResult {
 
 /** Changes of a change request, or of consecutive commits of it, as its code host computes them. */
 export interface ForgeChangeRequestDiff {
-  /** Commit whose new side the diff describes: the head, or the last chosen commit. */
+  /** Commit whose new side the diff describes: the head, the last chosen commit, or the commit the changes go up to. */
   readonly headSha: string
   /** Changed files in the host's order. */
   readonly files: readonly ForgeDiffFile[]
@@ -559,7 +429,10 @@ export interface ForgeLensResult {
 export type ForgeLensSource =
   /** Local changes of a Session's checkout in one scope. */
   | { readonly kind: 'local'; readonly scope: ForgeLocalScope }
-  /** A change request at one head commit, whole or as consecutive commits. */
+  /**
+   * A change request at one head commit, whole or as consecutive commits. A view of its changes up to an earlier commit
+   * is the whole change request with that commit as `headSha`.
+   */
   | { readonly kind: 'change'; readonly ref: ChangeRequestRef; readonly headSha: string; readonly commits: ForgeCommitRange | null }
 
 /** What one `classify` call receives. */
@@ -594,10 +467,10 @@ export interface ForgeLens {
 
 /** What a changes view asks a lens to classify: its source, the version of the files it shows, and the lens. */
 export interface ForgeLensRequest {
-  /** The view's source: local changes in a scope, or a binding URL with its chosen commits. */
+  /** The view's source: local changes in a scope, or a binding URL with its chosen commits or the commit its changes go up to. */
   readonly source:
     | { readonly kind: 'local'; readonly scope: ForgeLocalScope }
-    | { readonly kind: 'change'; readonly url: string; readonly commits: ForgeCommitRange | null }
+    | { readonly kind: 'change'; readonly url: string; readonly commits: ForgeChangeCommits | null }
   /** `lensVersion` of the files the view shows; files read since with another version refuse the request. */
   readonly version: string
   /** Identity of the registered lens. */
@@ -667,13 +540,8 @@ export interface Config {
   maxOutputBytes?: number
   /** Deadline in milliseconds for one provider sign-in probe. */
   readinessTimeoutMs?: number
-  /** Most local branches listed as worktree bases, and most branches in each group of base branches listed for the `branch` scope. */
+  /** Most branches in each group of base branches listed for the `branch` scope. */
   maxBranches?: number
-  /**
-   * Prefix of the branch and checkout directory created for a Session worktree; the first eight
-   * hexadecimal digits of the Session id's UUID, a hyphen, and four random hexadecimal digits follow it.
-   */
-  worktreePrefix?: string
   /** Largest diff, file read to show unchanged lines, or list of base branch refs, in bytes. */
   maxDiffBytes?: number
   /** Most untracked files a local diff or the local changes row includes. */
@@ -716,7 +584,10 @@ export interface Config {
   maxCachedLensBytes?: number
   /** Most line annotations a changes view shows in one file, across every annotation source. */
   maxAnnotationsPerFile?: number
-  /** Milliseconds between two reads of the review page's lists while the page is open. */
+  /**
+   * Milliseconds between two reads of the review page's lists while the page is open, and how old a host's lists may
+   * be when the page opens again without reading them anew.
+   */
   reviewListIntervalMs?: number
   /** Milliseconds between two reads of the review page's navigation count while it is shown. */
   reviewCountIntervalMs?: number
@@ -730,22 +601,14 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
     /** No registered provider serves the change request URL. */
     'forgePanel/unrecognized-url': Record<string, never>
-    /** A turn of the Session has started, or its worktree was created, so its worktree request can no longer change. */
+    /** A turn of the Session has started, or its worktree was created, so it can no longer ask for a worktree. */
     'forgePanel/session-started': Record<string, never>
     /** No worktree service is mounted. */
     'forgePanel/worktrees-unavailable': Record<string, never>
-    /** The requested base branch name is empty. */
-    'forgePanel/invalid-branch': Record<string, never>
-    /** The requested new branch name breaks one of Git's branch-name rules, or the worktree service's refusal of a leading `-`. */
-    'forgePanel/invalid-name': Record<string, never>
-    /** A local branch with the requested new branch name exists in the Session's checkout. */
-    'forgePanel/branch-exists': Record<string, never>
-    /** The Session has no created worktree to restore or leave. */
+    /** The Session has no created worktree to restore. */
     'forgePanel/no-worktree': Record<string, never>
     /** The Session's Agent is not loaded or has other work, so its checkout cannot change now. */
     'forgePanel/session-busy': Record<string, never>
-    /** No message of the Session waits after a failed or stopped attempt to create its worktree. */
-    'forgePanel/not-waiting': Record<string, never>
     /** The removed worktree could not be checked out again; the message gives the reason. */
     'forgePanel/restore-failed': Record<string, never>
     /** The URL is not a visible binding of the Session that a provider serves, so the panel does not act on it. */
@@ -788,7 +651,10 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'forgePanel/checks-failed': Record<string, never>
     /** The code host did not provide the change request's diff or file, or its status has not been read yet; the message says why. */
     'forgePanel/diff-failed': Record<string, never>
-    /** A chosen commit is no longer among the listed commits of the branch or change request, or the commits are out of order. */
+    /**
+     * A chosen commit is no longer among the listed commits of the branch or change request, the commits are out of
+     * order, or the commit a change request's changes go up to is not a full object name or one the code host has.
+     */
     'forgePanel/commits-missing': Record<string, never>
     /** A chosen commit after the first lacks the commit listed before it as its first parent, so two ends cannot name the run. */
     'forgePanel/commits-not-linear': Record<string, never>
@@ -817,19 +683,5 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
      * the message says which.
      */
     'forgePanel/lens-failed': Record<string, never>
-  }
-}
-
-declare module '@deepseek-ai/dsh-session/types' {
-  interface PluginRecordMap {
-    /** A request, withdrawal, or creation of the worktree a Session starts in. */
-    'plugin:client-ui-forge/worktree': WorktreeRecord
-  }
-}
-
-declare module '@deepseek-ai/dsh-session-projection/types' {
-  interface SessionProjectionMap {
-    /** The worktree the panel created for the Session while the Session works in it, else null. */
-    forgeWorktree: ForgeSessionWorktree | null
   }
 }

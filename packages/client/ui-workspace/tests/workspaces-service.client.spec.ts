@@ -196,6 +196,7 @@ class FakeWorkspaces implements IWorkspaces {
     }))
   }
 
+  readonly archiveAllSessions = vi.fn<IWorkspaces['archiveAllSessions']>(async () => [])
   declare readonly create: IWorkspaces['create']
   declare readonly rename: IWorkspaces['rename']
   declare readonly delete: IWorkspaces['delete']
@@ -948,15 +949,15 @@ describe('UiWorkspaceService', () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const refused = new SessionCreateError(new RemoteError(
       'agent-preset/invalid',
-      'agent-presets: preset "broken" failed to mount: row "workflow-ptc" names a plugin that cannot be resolved',
-      { agentPreset: 'broken', reason: 'row "workflow-ptc" names a plugin that cannot be resolved' },
+      'agent-presets: preset "broken" failed to mount: row "missing-tool" names a plugin that cannot be resolved',
+      { agentPreset: 'broken', reason: 'row "missing-tool" names a plugin that cannot be resolved' },
     ), undefined)
     b.sessions.create.mockRejectedValueOnce(refused)
     b.uiWorkspace.startSession(wid('a'))
     await vi.waitFor(() => {
       expect(b.notify).toHaveBeenCalledExactlyOnceWith({
         kind: 'createFailed',
-        message: 'agent-preset/invalid: agent-presets: preset "broken" failed to mount: row "workflow-ptc" names a plugin that cannot be resolved',
+        message: 'agent-preset/invalid: agent-presets: preset "broken" failed to mount: row "missing-tool" names a plugin that cannot be resolved',
       })
     })
     expect(warning).toHaveBeenCalledExactlyOnceWith('new session failed:', refused)
@@ -1752,6 +1753,21 @@ describe('UiWorkspaceService', () => {
     b.workspaces.onArchive = () => Promise.reject(new Error('archive rejected'))
     await expect(b.uiWorkspace.archiveSession(idle)).rejects.toThrow('archive rejected')
     expect(b.workspaces.archiveCalls).toEqual([idle, idle])
+  })
+
+  it('clears the selection only when a Workspace archive includes the selected Session', async () => {
+    const b = bench()
+    b.uiWorkspace.openSession(sid('current'))
+    b.workspaces.archiveAllSessions.mockResolvedValueOnce([sid('other')])
+    await expect(b.uiWorkspace.archiveAllSessions(wid('alpha'))).resolves.toEqual(['other'])
+    expect(b.sessions.retained[0]!.release).not.toHaveBeenCalled()
+
+    b.workspaces.archiveAllSessions.mockResolvedValueOnce([sid('current')])
+    await b.uiWorkspace.archiveAllSessions(wid('alpha'))
+    expect(b.workspaces.archiveAllSessions).toHaveBeenLastCalledWith('alpha')
+    expect(b.sessions.retained[0]!.release).toHaveBeenCalledOnce()
+    // With nothing selected the archive leaves the selection alone.
+    await b.uiWorkspace.archiveAllSessions(wid('alpha'))
   })
 
   it('forwards unarchive commands and preserves failures', async () => {

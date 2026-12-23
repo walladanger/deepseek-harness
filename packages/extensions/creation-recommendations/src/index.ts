@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import type { Context } from '@deepseek-ai/cordis'
-import { HarnessError } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-tools'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -17,8 +16,9 @@ import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-app-boot'
 import type {} from '@deepseek-ai/dsh-skill'
 import { registerCreationSkill } from './skill.ts'
-import { validateGeneratedBundle } from './generated-bundle.ts'
+import { CreationRecommendationError, validateGeneratedBundle } from './generated-bundle.ts'
 import type { PageData, PageDetails } from './types.ts'
+export { CreationRecommendationError }
 export type * from './types.ts'
 
 export const name = 'creation-recommendations'
@@ -31,6 +31,9 @@ const ACTION = 'create_personalized_page'
 
 /** Generated page packages take this name prefix; the remainder names their copy in the profile's `created-plugins` directory. */
 const RESERVED_PREFIX = '@dsh-local/view-'
+
+/** The Creator publishes a checked package here as its final step. */
+const DELIVERY_DIRECTORY = 'bundle'
 
 const slotSchema = z.enum(['sidebar-right', 'page', 'sidebar-left'])
 /** Human-authored placement is a short instruction, not a package or path. */
@@ -48,6 +51,8 @@ interface PageCard extends PageData {
   readonly phase: string
 }
 
+type NamedPageCard = PageCard & { readonly bundleName: string }
+
 type PageProposal = ActionCardProposalOf<PageDetails>
 
 interface CreationJob {
@@ -57,9 +62,6 @@ interface CreationJob {
   readonly abort: AbortController
   readonly done: Promise<void>
 }
-
-/** Invalid generated output never changes the profile. */
-export class CreationRecommendationError extends HarnessError {}
 
 function fieldsOf({ slot, customLocation, bundleName, application }: PageData): ActionCardFields {
   return {
@@ -157,7 +159,10 @@ class PersonalizedPages {
   private async recover(agent: Agent): Promise<void> {
     for (const card of this.cardsOf(agent)) {
       if (!['creating', 'installing', 'interrupted', 'cancelled', 'failed', 'unconfirmed'].includes(card.phase) || this.jobs.has(JSON.stringify([agent.id, card.cardId]))) continue
-      const installed = (await this.ctx.pluginManager.listBundles()).find(bundle => bundle.name === card.bundleName && bundle.installed)
+      // A receipt without a name still requires a readable profile before it can be reconciled.
+      const names: string[] = []
+      if (card.bundleName !== undefined) names.push(card.bundleName)
+      const installed = (await this.ctx.pluginManager.listBundles({ names })).find(bundle => bundle.installed)
       if (installed !== undefined) this.record(agent, {
         cardId: card.cardId, slot: card.slot, phase: 'installed', bundleName: installed.name,
         ...(card.customLocation === undefined ? {} : { customLocation: card.customLocation }),
@@ -226,9 +231,9 @@ class PersonalizedPages {
     if (previous?.phase === 'installed' || previous?.phase === 'kept') {
       if (verb !== 'undo') return settled(previous)
       if (previous.bundleName === undefined) return refused('unavailable')
-      const bundle = (await this.ctx.pluginManager.listBundles()).find(item => item.name === previous.bundleName && item.installed)
+      const [bundle] = await this.ctx.pluginManager.listBundles({ names: [previous.bundleName] })
       if (this.isStopping()) return refused('closing')
-      const result = bundle === undefined ? undefined : await Promise.race([
+      const result = bundle?.installed !== true ? undefined : await Promise.race([
         this.ctx.pluginManager.removeBundle(previous.bundleName), this.stopped.promise,
       ])
       if (this.isStopping()) return { status: 'unconfirmed', reason: 'closing' }
@@ -245,20 +250,21 @@ class PersonalizedPages {
     // The child's start directory is its workspace, so its workspace-write boundary is this source directory.
     const sourceDirectory = join(agent.session.header.cwd ?? this.ctx.profileContext.cwd, '.dsh-created-plugins', id)
     const bundleName = RESERVED_PREFIX + id
-    const card: PageCard = { cardId: proposal.cardId, phase: 'creating', bundleName, ...location.data }
+    const card: NamedPageCard = { cardId: proposal.cardId, phase: 'creating', bundleName, ...location.data }
     this.record(agent, card)
     const abort = new AbortController()
     const childId = brandString<SessionId>(randomUUID())
-    const done = this.generate(agent, childId, proposal, card, sourceDirectory, directory, bundleName, abort.signal)
+    const done = this.generate(agent, childId, proposal, card, sourceDirectory, directory, abort.signal)
       .finally(() => { this.jobs.delete(key) })
     this.jobs.set(key, { parent: agent, childId, card, abort, done })
     return { status: 'accepted' }
   }
 
   private async generate(
-    agent: Agent, childId: SessionId, proposal: PageProposal, card: PageCard,
-    sourceDirectory: string, directory: string, bundleName: string, signal: AbortSignal,
+    agent: Agent, childId: SessionId, proposal: PageProposal, card: NamedPageCard,
+    sourceDirectory: string, directory: string, signal: AbortSignal,
   ): Promise<void> {
+    const { bundleName } = card
     try {
       signal.throwIfAborted()
       await mkdir(sourceDirectory, { recursive: true, mode: 0o700 })
@@ -268,7 +274,7 @@ class PersonalizedPages {
         provider: 'spawn', label: proposal.title, delivery: 'caller', signal, childId,
         parent: agent, agentPreset: 'cordis', cwd: sourceDirectory,
         prompt: [{ type: 'text', text: JSON.stringify({
-          task: 'Create one new independently removable DSH interface plugin. Implement the accepted behavior and data scope in brief; research APIs and choose the technical details needed to make it work. Do not add independent operations, data sources, automation or wider access beyond that scope. If unresolved business meaning prevents faithful implementation, report ready:false rather than inventing it. Load the dsh-doc skill and read references/plugin-development.md from its reported base directory. Generate and build the package only; the caller validates and installs it. Do not install, enable, remove, or edit any existing plugin or profile configuration.',
+          task: 'Create one new independently removable DSH interface plugin. Implement the accepted behavior and data scope in brief. Complete all development, testing, and UI/UX review yourself without delegating. Research APIs and choose the technical details needed to make it work. Do not add independent operations, data sources, automation or wider access beyond that scope. If unresolved business meaning prevents faithful implementation, stop without delivering a plugin. Load the dsh-doc skill and read references/plugin-development.md from its reported base directory. Do not install plugins, modify existing plugins or edit profile configuration.',
           title: proposal.title, brief: proposal.brief,
           ...(initialContent === undefined ? {} : {
             initialContent,
@@ -276,19 +282,18 @@ class PersonalizedPages {
           }),
           location: card.customLocation === undefined ? card.slot : { request: card.customLocation },
           directory: sourceDirectory, packageName: bundleName,
-          packaging: 'Write a package.json with the exact reserved name, version, and dsh.bundle.patch="./cordis.patch.yml". Write cordis.patch.yml as a plain YAML or JSON array containing only {insert:[...]} operations. Do not use groups, aliases, custom tags or includes. Every inserted id must start with the package name plus a colon, and each module name must be this package or one of its exports. Use existing DSH slots and theme tokens. Build and export all runtime entry points before reporting ready. Symlinks must be relative and remain inside this package; the installed copy must work without the source directory.',
+          packaging: 'Write a package.json with the exact reserved name, version, and dsh.bundle.patch="./cordis.patch.yml". Write cordis.patch.yml as a plain YAML or JSON array containing only {insert:[...]} operations. Do not use groups, aliases, custom tags or includes. Every inserted id must start with the package name plus a colon, and each module name must be this package or one of its exports. Use existing DSH slots and theme tokens. Build and export all runtime entry points. Symlinks must be relative and remain inside this package. The installed copy must work without the source directory.',
           ...(card.customLocation === undefined ? {
             uiReference: fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-creation-recommendations/references/'
               + { 'sidebar-right': 'sidebar-right.md', page: 'session-tab.md', 'sidebar-left': 'sidebar-entry.md' }[card.slot])),
             locationPolicy: 'location and uiReference are the user’s final choice in the card. They override any earlier location described in brief; preserve the requested behavior and data scope while adapting the interface to this chosen location.',
           } : {
             uiReferences: ['sidebar-right.md', 'session-tab.md', 'sidebar-entry.md'].map(file => fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-creation-recommendations/references/' + file))),
-            locationPolicy: 'location.request is the user’s final placement instruction, overriding earlier placement in brief. Resolve it using existing documented DSH extension points; the references describe common placements, not a new custom slot. Preserve the requested behavior and data scope. Do not change the application shell or install anything outside this removable plugin. If the placement cannot be implemented, report ready:false instead of silently substituting another location.',
+            locationPolicy: 'location.request is the user’s final placement instruction, overriding earlier placement in brief. Resolve it using existing documented DSH extension points. The references describe common placements. Preserve the requested behavior and data scope. Do not change the application shell or install anything outside this removable plugin. If the placement cannot be implemented, stop without delivering a plugin. Never substitute another location.',
           }),
-          lifecycle: 'Read the relevant absolute uiReference or uiReferences bundled with this plugin before implementation; they supplement the dsh-doc plugin-development guide. Follow their registration, persistence and teardown guidance. Unloading must remove only this plugin’s UI and tabs, preserving unrelated content. Generate and build only; the caller installs and validates the live result.',
-          completion: 'After the package and required checks are complete, finish by calling structured_output with {"ready":true}. Do not send a final prose report: only that tool call hands the package back for installation. If the package cannot be completed, call structured_output with {"ready":false}.',
+          lifecycle: 'Read the relevant absolute uiReference or uiReferences bundled with this plugin before implementation. They supplement the dsh-doc plugin-development guide. Follow their registration, persistence and teardown guidance. Unloading must remove only this plugin’s UI and tabs, preserving unrelated content.',
+          completion: `Develop, build and run the required checks in this task directory, outside ${DELIVERY_DIRECTORY}/. Prepare an independently installable plugin package with package.json at its root. Only after all checks pass, rename the package directory to ${DELIVERY_DIRECTORY}/ as your final step. Do not link it. Do not use send_message to contact the parent agent. The host validates and installs only that directory and reports the result on the card. If you cannot complete the task, leave ${DELIVERY_DIRECTORY}/ absent.`,
         }) }],
-        outputSchema: { type: 'object', properties: { ready: { type: 'boolean' } }, required: ['ready'], additionalProperties: false },
       })
       let disposing: Promise<void> | undefined
       const stop = () => {
@@ -300,19 +305,22 @@ class PersonalizedPages {
         if (signal.aborted) stop()
         const result = await activation.result
         signal.throwIfAborted()
-        if (result.stopReason !== 'completed' || !z.object({ ready: z.literal(true) }).safeParse(result.structured).success) {
+        if (result.stopReason !== 'completed') {
           throw new CreationRecommendationError('The Creator did not finish the plugin.', 'CREATION_INCOMPLETE')
         }
       } finally {
         signal.removeEventListener('abort', stop)
         await (disposing ?? activation.dispose())
       }
-      await validateGeneratedBundle(sourceDirectory, bundleName)
-      if ((await this.ctx.pluginManager.listBundles()).some(bundle => bundle.name === bundleName)) {
+      signal.throwIfAborted()
+      const bundleDirectory = join(sourceDirectory, DELIVERY_DIRECTORY)
+      await validateGeneratedBundle(bundleDirectory, bundleName)
+      const conflicts = await this.ctx.pluginManager.listBundles({ names: [bundleName] })
+      if (conflicts.length > 0) {
         throw new CreationRecommendationError('The reserved package name is already in use.', 'CREATION_EXISTS')
       }
       signal.throwIfAborted()
-      await cp(sourceDirectory, directory, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true })
+      await cp(bundleDirectory, directory, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true })
       await validateGeneratedBundle(directory, bundleName)
       signal.throwIfAborted()
       await this.installProfileCopy(agent, card, directory)
@@ -326,18 +334,19 @@ class PersonalizedPages {
 
   /** Reinstall the retained profile copy of a removed page without running the Creator. */
   private async restore(agent: Agent, previous: PageCard): Promise<ActionCardResult> {
-    if (previous.bundleName === undefined) return refused('unavailable')
-    const directory = join(this.ctx.profileContext.dir, 'created-plugins', previous.bundleName.slice(RESERVED_PREFIX.length))
-    try { await validateGeneratedBundle(directory, previous.bundleName) }
+    const { bundleName, application: _application, ...data } = previous
+    if (bundleName === undefined) return refused('unavailable')
+    const directory = join(this.ctx.profileContext.dir, 'created-plugins', bundleName.slice(RESERVED_PREFIX.length))
+    try { await validateGeneratedBundle(directory, bundleName) }
     catch (error) {
-      this.ctx.logger.warn('Cannot restore %s from its profile copy: %s', previous.bundleName, String(error))
+      this.ctx.logger.warn('Cannot restore %s from its profile copy: %s', bundleName, String(error))
       return refused('source-missing')
     }
-    const installed = (await this.ctx.pluginManager.listBundles()).some(bundle => bundle.name === previous.bundleName && bundle.installed)
+    const [bundle] = await this.ctx.pluginManager.listBundles({ names: [bundleName] })
     if (this.isStopping()) return refused('closing')
     // The removal outcome does not describe the reinstallation.
-    const { application: _application, ...receipt } = previous
-    if (installed) {
+    const receipt = { ...data, bundleName }
+    if (bundle?.installed === true) {
       const card: PageCard = { ...receipt, phase: 'installed' }
       this.record(agent, card)
       return settled(card)
@@ -358,16 +367,16 @@ class PersonalizedPages {
   /** Install a validated profile copy, then record the outcome on the Session's current root.
    * @returns the recorded outcome; undefined when unloading released the follow-up or the root closed, which reopening reconciles.
    */
-  private async installProfileCopy(agent: Agent, card: PageCard, directory: string): Promise<PageCard | undefined> {
+  private async installProfileCopy(agent: Agent, card: NamedPageCard, directory: string): Promise<PageCard | undefined> {
     this.record(agent, { ...card, phase: 'installing' })
     // PluginManager owns the accepted installation, which can itself reload us.
     // Stop local follow-up on unload and reconcile its outcome when reopened.
     const result = await Promise.race([this.ctx.pluginManager.installBundle(directory), this.stopped.promise])
     if (result === undefined || this.isStopping()) return undefined
-    const installed = (await this.ctx.pluginManager.listBundles()).some(bundle => bundle.name === card.bundleName && bundle.installed)
+    const [bundle] = await this.ctx.pluginManager.listBundles({ names: [card.bundleName] })
     const current = this.currentRoot(agent.id)
     if (current === undefined) return undefined
-    const outcome: PageCard = { ...card, phase: installed ? 'installed' : 'failed', application: result.application }
+    const outcome: PageCard = { ...card, phase: bundle?.installed === true ? 'installed' : 'failed', application: result.application }
     this.record(current, outcome)
     return outcome
   }

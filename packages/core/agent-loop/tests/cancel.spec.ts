@@ -13,10 +13,13 @@ import { type ToolCallId, createUserMessage, expandAssistantStream } from '@deep
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
-import SessionStore, { Session, type SessionId, SessionLogOffset, TurnEndReason } from '@deepseek-ai/dsh-session'
+import { type SessionId, TurnEndReason } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { TOOL_ABORTED_BEFORE_DISPATCH } from '@deepseek-ai/dsh-tools'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import { createDetachedSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import AgentRegistry, { type Agent, type AgentCancelCause } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -30,12 +33,13 @@ async function harness(adapter: MockAdapter) {
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   ctx.llm.registerAdapter(['mock'], adapter)
   return ctx
 }
@@ -217,6 +221,84 @@ describe('Agent.cancel()', () => {
     send(agent, 'wake it')
     await idle
     expect(userTexts(agent)).toEqual(['active', 'preserved', 'wake it'])
+    expect(adapter.requests).toHaveLength(3)
+  })
+
+  it('wake() consumes preserved queued work in order without inserting an extra user message', async () => {
+    const adapter = new MockAdapter([
+      'hang',
+      textResponse('first preserved'),
+      textResponse('second preserved'),
+    ])
+    const ctx = await harness(adapter)
+    const agent = await ctx.agentLoop.create(brandString<SessionId>('wake-preserved-order'), { provider: 'mock', model: 'mock' })
+
+    // No-op when idle with empty inbox.
+    agent.wake()
+    expect(agent.status).toBe('idle')
+    expect(adapter.requests).toHaveLength(0)
+
+    send(agent, 'active')
+    await new Promise(resolve => setTimeout(resolve, 30))
+    send(agent, 'Q1')
+    send(agent, 'Q2')
+    // Safe no-op while already running normally.
+    agent.wake()
+    agent.cancel({ kind: 'user' }, { keepInbox: true })
+    await agent.whenIdle()
+
+    expect(userTexts(agent)).toEqual(['active'])
+    expect(agent.inbox.nextTurn).toHaveLength(2)
+
+    const idle = waitForIdle(ctx, agent)
+    agent.wake()
+    await idle
+    expect(userTexts(agent)).toEqual(['active', 'Q1', 'Q2'])
+    expect(agent.inbox.nextTurn).toHaveLength(0)
+    expect(adapter.requests).toHaveLength(3)
+  })
+
+  it('wake() latches behind an aborting turn or maintenance task and is ignored after disposal', async () => {
+    const adapter = new MockAdapter([
+      'hang-slow',
+      textResponse('after abort'),
+      textResponse('after maintenance'),
+    ])
+    const ctx = await harness(adapter)
+    const handle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('wake-latch-and-dispose'),
+      agentOptions: { provider: 'mock', model: 'mock' },
+    })
+    const { agent } = handle
+
+    // Latch across an aborting turn's convergence window.
+    send(agent, 'active')
+    await new Promise(resolve => setTimeout(resolve, 30))
+    send(agent, 'preserved-abort')
+    agent.cancel({ kind: 'user' }, { keepInbox: true })
+    agent.wake()
+    await agent.whenIdle()
+    expect(userTexts(agent)).toEqual(['active', 'preserved-abort'])
+    expect(agent.inbox.nextTurn).toHaveLength(0)
+
+    // Latch across an active maintenance task.
+    const releaseMaintenance = Promise.withResolvers<undefined>()
+    const maintenanceDone = agent.runMaintenance(async () => {
+      agent.inbox.append('next-turn', createUserMessage({ content: [{ type: 'text', text: 'after-maint' }], source: { kind: 'user' } }))
+      agent.wake()
+      await releaseMaintenance.promise
+    })
+    expect(adapter.requests).toHaveLength(2)
+    releaseMaintenance.resolve(undefined)
+    await maintenanceDone
+    await agent.whenIdle()
+    expect(userTexts(agent)).toEqual(['active', 'preserved-abort', 'after-maint'])
+    expect(adapter.requests).toHaveLength(3)
+
+    // No-op after disposal begins even when inbox has pending work.
+    agent.inbox.append('next-turn', createUserMessage({ content: [{ type: 'text', text: 'post-dispose' }], source: { kind: 'user' } }))
+    await handle.dispose()
+    agent.wake()
     expect(adapter.requests).toHaveLength(3)
   })
 
@@ -664,13 +746,12 @@ describe('Agent.cancel()', () => {
     expect(message?.type === 'assistant/message' ? message.data.message.source.replayState : undefined)
       .toEqual(replayState)
     expect(message?.type === 'assistant/message' ? message.data.interrupted : undefined).toBe(true)
-    expect(() => Session.fromRestore(
-      agent.session.id,
-      structuredClone([...agent.session.snapshotEvents()]),
-      structuredClone(agent.session.header),
-      SessionLogOffset(0),
-      'detached',
-    )).not.toThrow()
+    // The interrupted log replays through the mounted provider as any stored log does.
+    await expect(createDetachedSession(ctx, {
+      id: agent.session.id,
+      header: structuredClone(agent.session.header),
+      seed: structuredClone([...agent.session.snapshotEvents()]),
+    })).resolves.toBeDefined()
   })
 
   it('cancel during reasoning-only streaming finalizes the reasoning prefix', async () => {
@@ -730,9 +811,9 @@ describe('Agent.cancel()', () => {
     ]])
     const ctx = await harness(adapter)
     const agent = await ctx.agentLoop.create(brandString<SessionId>('recovery-cancel'), { provider: 'mock', model: 'mock' })
-    // Cancellation lands while agent/request-error is in flight — the window
+    // Cancellation lands while agent/request-finish is in flight — the window
     // dsh-llm-retry opens when its backoff waits after appending llm/retry.
-    ctx.on('agent/request-error', async ({ agent: subject }) => {
+    ctx.on('agent/request-finish', async ({ agent: subject }) => {
       if (subject === agent) subject.cancel({ kind: 'user' })
     })
 
@@ -757,7 +838,7 @@ describe('Agent.cancel()', () => {
     ])
     const ctx = await harness(adapter)
     const agent = await ctx.agentLoop.create(brandString<SessionId>('retry-discards-content'), { provider: 'mock', model: 'mock' })
-    ctx.on('agent/request-error', async () => ({ kind: 'retry' as const }))
+    ctx.on('agent/request-finish', async ({ reason }, next) => reason.kind === 'error' ? { kind: 'retry' as const } : next())
 
     send(agent, 'go')
     await waitForIdle(ctx, agent)
@@ -861,12 +942,13 @@ describe('Agent.cancel()', () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(AgentRegistry)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     ctx.llm.registerAdapter(['mock'], adapter)
 
     const handle = await ctx.agents.create({

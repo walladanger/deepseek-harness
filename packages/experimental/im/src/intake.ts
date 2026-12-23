@@ -1,6 +1,6 @@
 /**
  * Intake and dispatch loop: `satori/receive` → dedupe (bot, platform event id; a known id is the delivery already
- * recorded) → admission by `sources` → durable store → ACK; own outbound `send` events are stored too; the dispatch
+ * recorded) → admission by the source rules → durable store → ACK; own outbound `send` events are stored too; the dispatch
  * loop emits the `im/message` waterfall once per admitted message, serialized per chat, and records the outcome.
  */
 import { createHash } from 'node:crypto'
@@ -12,14 +12,17 @@ import {
   type ImMessageEvent, type ImOutcome, type ImSourceConfig,
 } from './api.ts'
 import { ImError } from './error.ts'
+import type { ImSourceRegistry } from './sources.ts'
 import type { ImDispatchState, ImMessageDraft, ImStore } from './store.ts'
 import { inputBytes } from './store.ts'
 
 /** What the dispatch loop needs from the service to build waterfall events. */
 export interface ImIntakeHost {
+  /** The admission rules, and whether a message of an unknown rule still waits for it. */
+  readonly sources: Pick<ImSourceRegistry, 'get' | 'list' | 'waiting'>
   /** Build the `im/message` argument (bot, reply/send/deliver bound to the chat). */
   event(message: ImMessage, source: ImSourceConfig): ImMessageEvent
-  /** The innermost `im/message` listener (the default dispatcher); absent, an unhandled message is ignored. */
+  /** The innermost `im/message` listener (the source dispatchers); absent, an unhandled message is ignored. */
   readonly unhandled?: (event: ImMessageEvent) => Promise<ImOutcome>
 }
 
@@ -96,12 +99,14 @@ const ignore = (): Promise<ImOutcome> => Promise.resolve({ kind: 'ignored' })
  *   only its own chat and never lets a later message of that chat take a smaller `seq`.
  * - A `(bot, event id)` the intake already recorded is one delivery: the record the first delivery stored stands, a
  *   payload that drifted from it is logged once, and the redelivered frame is ACKed like any duplicate.
- * - A chat matched by no `sources` rule is neither stored nor emitted.
+ * - A chat matched by no source rule is neither stored nor emitted.
  * - {@link pump} dispatches pending records through `ctx.waterfall('im/message', …)` — chats in parallel, one message
  *   at a time inside a chat — then records the outcome. A throwing listener leaves the record pending, so the retry
  *   timer and the next start re-dispatch it; listeners must be idempotent.
- * - A message no listener handled settles on `host.unhandled` (the default dispatcher) when the host has one, else as
+ * - A message no listener handled settles on `host.unhandled` (the dispatchers) when the host has one, else as
  *   `ignored`.
+ * - A pending message whose source is not registered stays pending while `host.sources.waiting()` holds, and settles
+ *   as `ignored` with reason `source <id> removed` afterwards.
  */
 export class ImIntake {
   /** The store chain: recording and storing one frame never interleave with another's; platform reads stay outside. */
@@ -247,29 +252,22 @@ export class ImIntake {
    */
   private async announce(bot: Bot, result: SendResult, part: SentPart): Promise<ImMessage | undefined> {
     const target = result.handle.target
-    const source = this.config.sources.find(candidate => admitsChat(candidate, bot.id, target.chat))
+    const actualChat = part.chat ?? target.chat
+    const source = admittingSource(this.host.sources.list(), bot.id, actualChat)
     if (source === undefined) return undefined
-    const chat = chatOf(bot.id, target.chat, source)
+    const chat = chatOf(bot.id, actualChat, source)
     const quoteNode = result.handle.content.children.find(
       (child): child is Element<'quote'> => child.type === 'quote',
     )
     const quotedCandidate = quoteNode === undefined
       ? undefined
       : this.store.get(ImMessageKey(bot.id, quoteNode.attrs.id))
-    const quoted = quotedCandidate?.chat.key === chat.key ? quotedCandidate : undefined
-    const resolvedThread = part.thread !== undefined
-      ? { id: part.thread.id, ...part.thread.root === undefined ? {} : { root: part.thread.root } }
-      : typeof target.thread === 'string'
-        ? { id: target.thread, ...quoted?.thread?.root === undefined ? {} : { root: quoted.thread.root } }
-        : quoted?.thread === undefined
-          ? undefined
-          : { ...quoted.thread }
+    const quoted = quotedCandidate !== undefined && isQuotedInChat(chat, quotedCandidate) ? quotedCandidate : undefined
     const referrer = part.referrer ?? target.referrer ?? quoted?.referrer
     const time = part.time || Date.now()
     const draft: ImMessageDraft = {
       key: ImMessageKey(bot.id, part.id),
       chat,
-      ...resolvedThread === undefined ? {} : { thread: resolvedThread },
       sender: { id: bot.selfId, ...bot.user?.name === undefined ? {} : { name: bot.user.name }, isBot: true, self: true },
       content: result.handle.content,
       text: toText(result.handle.content),
@@ -281,6 +279,7 @@ export class ImIntake {
       via: 'self',
     }
     const bounded = this.boundedOwn(draft)
+    await ensureParentChat(this.store, bounded.chat)
     await this.store.touchChat(bounded.chat)
     return this.store.put(bounded, 'none')
   }
@@ -414,7 +413,7 @@ export class ImIntake {
    */
   private async quotedText(bot: Bot, chat: ImChat, key: ImMessageKey): Promise<string | undefined> {
     const stored = this.store.get(key)
-    if (stored !== undefined && stored.chat.key === chat.key) return stored.text
+    if (stored !== undefined && isQuotedInChat(chat, stored)) return stored.text
     if (bot.getMessage === undefined) return undefined
     try {
       return toText((await this.readWithin(bot.getMessage(chat.ref, splitKey(key).id))).content)
@@ -438,8 +437,8 @@ export class ImIntake {
     const draft = draftOf(bot, message, source, 'platform')
     const unreadable = isCard(message.content) || hasUnreadForward(message.content)
     const read = unreadable ? await this.reread(bot, message) : undefined
-    // Only the content is taken from the read: the event owns the admission facts (mentions, addressed, thread,
-    // quote), and neither a card nor a merged forward carries mentions of its own.
+    // Only the content is taken from the read: the event owns the admission facts (mentions, addressed, quote), and
+    // neither a card nor a merged forward carries mentions of its own.
     const readable = read === undefined ? draft : this.enriched(draft, read)
     return await this.withQuoteText(bot, readable)
   }
@@ -484,7 +483,7 @@ export class ImIntake {
    * @returns the draft to store and dispatch.
    */
   private async inspect(bot: Bot, message: InboundMessage): Promise<ImMessageDraft | undefined> {
-    const source = admit(this.config.sources, bot.id, message)
+    const source = admit(this.host.sources.list(), bot.id, message)
     if (source === undefined) return undefined
     const draft = await this.readableDraft(bot, message, source)
     return source.store === 'addressed' && !draft.addressed ? undefined : draft
@@ -520,6 +519,7 @@ export class ImIntake {
       await this.store.remember(key, { digest, receivedAt })
       return
     }
+    await ensureParentChat(this.store, draft.chat)
     await this.store.touchChat(draft.chat)
     const stored = await this.store.put(draft, 'pending')
     await this.store.remember(key, { digest, message: stored.key, receivedAt })
@@ -543,10 +543,17 @@ export class ImIntake {
    */
   private async dispatch(state: ImDispatchState): Promise<boolean> {
     const { message } = state
-    const source = this.config.sources.find(candidate => candidate.id === message.chat.source)
+    const byId = this.host.sources.get(message.chat.source)
+    const source = (byId !== undefined && admitsChat(byId, message.chat.bot, message.chat.ref) && allows(byId.users, message.sender.id))
+      ? byId
+      : this.host.sources.list().find(candidate =>
+        admitsChat(candidate, message.chat.bot, message.chat.ref) && allows(candidate.users, message.sender.id))
     try {
       if (source === undefined) {
-        // The admitting rule is gone (config edit); retrying forever would never succeed.
+        // A provided rule may not be registered yet after a restart; the chat waits for it, and later messages of the
+        // chat keep their order behind this one.
+        if (this.host.sources.waiting(Date.now())) return false
+        // The admitting rule is gone (config edit or withdrawn); retrying forever would never succeed.
         await this.store.settle(message.key, { kind: 'ignored', reason: `source ${message.chat.source} removed` })
         return true
       }
@@ -613,7 +620,7 @@ export async function readWithin<T>(read: Promise<T>, timeout: number, signal?: 
 
 /**
  * First source admitting the message (bot `*` matches any bot); undefined = not stored, not emitted.
- * @param sources - the configured admission rules, in operator order.
+ * @param sources - the admission rules, in admission order.
  * @param bot - id of the bot that received the message.
  * @param message - the received platform message (its chat and sender are matched against the rule).
  * @returns the admitting source, or undefined when no rule matches.
@@ -642,7 +649,6 @@ export function draftOf(bot: Bot, message: InboundMessage, source: ImSourceConfi
     key: ImMessageKey(bot.id, message.id),
     ...message.aliases?.length ? { aliases: [...message.aliases] } : {},
     chat: chatOf(bot.id, message.chat, source),
-    ...message.thread === undefined ? {} : { thread: message.thread },
     sender: { ...message.sender, self: message.sender.id === bot.selfId },
     content: message.content,
     text: toText(message.content),
@@ -652,28 +658,38 @@ export function draftOf(bot: Bot, message: InboundMessage, source: ImSourceConfi
     ...command === undefined ? {} : { command },
     time: message.time,
     via,
-    // Adapter-owned reply context (QQ passive key, Lark thread); stored opaque and handed back as `Target.referrer`.
+    // Adapter-owned reply context (QQ passive key, etc.); stored opaque and handed back as `Target.referrer`.
     ...referrer === undefined ? {} : { referrer },
   }
 }
 
 /**
  * Parse a slash command after stripping leading self-mentions: `@bot /stop` → `{ name: 'stop', rawInput: '' }`.
- * Only the leading text run is inspected; everything after the command name — further text, mentions rendered as
- * `@name` — becomes `rawInput` with its leading whitespace kept, so a passthrough command sees exactly what was typed.
+ * An adapter may deliver inline children (`at`, `text('/stop')`) or a block-normalized tree where `normalize()` has
+ * wrapped inline content inside `<p>`, so the command text can sit one level down. Only the first child carrying
+ * something other than a self-mention or blank text is inspected; everything after the command name — further text,
+ * mentions rendered as `@name`, and following blocks separated by `\n` — becomes `rawInput` with its leading
+ * whitespace kept, so a passthrough command sees exactly what was typed.
  * @param content - Message content.
  * @param selfId - The bot's platform user id (mentions of it are stripped).
  * @returns the parsed command, or undefined when the message does not start with a `/name` token.
  */
 export function parseCommand(content: InboundMessage['content'], selfId: string): ImCommand | undefined {
-  const children = content.children
-  const index = children.findIndex(child => !isLeadingDecoration(child, selfId))
-  const head = children[index]
-  if (head === undefined || head.type !== 'text') return undefined
-  const text = head.attrs.content.replace(/^\s+/, '')
-  const name = commandName(text)
-  if (name === undefined) return undefined
-  return { name, rawInput: text.slice(name.length + 1) + toText(children.slice(index + 1)) }
+  for (const [at, child] of content.children.entries()) {
+    const inParagraph = child.type === 'p'
+    const items = inParagraph ? child.children : [child]
+    for (const [index, head] of items.entries()) {
+      if (isLeadingDecoration(head, selfId)) continue
+      if (head.type !== 'text') return undefined
+      const text = head.attrs.content.replace(/^\s+/, '')
+      const name = commandName(text)
+      if (name === undefined) return undefined
+      const inline = text.slice(name.length + 1) + (inParagraph ? toText(items.slice(index + 1)) : '')
+      const rest = toText(content.children.slice(at + 1))
+      return { name, rawInput: inParagraph && rest !== '' ? `${inline}\n${rest}` : `${inline}${rest}` }
+    }
+  }
+  return undefined
 }
 
 /** Whether a leading child is stripped before looking for the command: a self-mention or blank text. */
@@ -691,20 +707,82 @@ function commandName(text: string): string | undefined {
   return match?.[1]
 }
 
-/** The chat identity of one bot+chat pair under an admitting source. */
-function chatOf(bot: string, chat: ChatRef, source: ImSourceConfig): ImChat {
-  return { key: ImChatKey(bot, chat.id), bot, ref: chat, source: ImSourceId(source.id) }
+/**
+ * Build the chat identity of one bot+chat pair under an admitting source, carrying parent/root metadata for thread chats.
+ * @param bot - id of the bot owning the chat.
+ * @param chat - platform chat reference.
+ * @param source - admitting source configuration.
+ * @returns the constructed {@link ImChat}.
+ */
+export function chatOf(bot: string, chat: ChatRef, source: ImSourceConfig): ImChat {
+  const isThread = chat.type === 'thread'
+  return {
+    key: ImChatKey(bot, chat.id),
+    bot,
+    ref: chat,
+    ...isThread && chat.parent !== undefined ? { parent: ImChatKey(bot, chat.parent.id) } : {},
+    ...isThread && chat.rootMessageId ? { rootMessage: ImMessageKey(bot, chat.rootMessageId) } : {},
+    source: ImSourceId(source.id),
+  }
+}
+
+/**
+ * Ensure the enclosing parent chat of a thread chat is registered in `store` so `im.chat(child.parent)` always exists.
+ * @param store - chat store supporting lookup and registration.
+ * @param chat - chat whose parent chat should be registered when it is a thread chat.
+ */
+export async function ensureParentChat(store: Pick<ImStore, 'chat' | 'touchChat'>, chat: ImChat): Promise<void> {
+  if (chat.ref.type !== 'thread' || chat.ref.parent === undefined || chat.parent === undefined) return
+  if (store.chat(chat.parent) !== undefined) return
+  await store.touchChat({
+    key: chat.parent,
+    bot: chat.bot,
+    ref: chat.ref.parent,
+    source: chat.source,
+  })
+}
+
+/**
+ * Whether `stored` may be quoted from `chat` (same chat, or parent chat's root message for a thread chat).
+ * @param chat - target chat from which `stored` is being read or quoted.
+ * @param stored - stored message candidate.
+ * @returns true when `stored` belongs to `chat` or is the parent chat's root message of a thread chat.
+ */
+export function isQuotedInChat(chat: ImChat, stored: ImMessage): boolean {
+  if (stored.chat.key === chat.key) return true
+  return chat.ref.type === 'thread'
+    && chat.parent !== undefined
+    && stored.chat.key === chat.parent
+    && stored.key === chat.rootMessage
+}
+
+/**
+ * First active source admitting `(bot, chat)`; parent chat admission automatically admits its child thread chats.
+ * @param sources - active admission rules in order.
+ * @param bot - id of the bot owning the chat.
+ * @param chat - platform chat ref.
+ * @returns the admitting source, or undefined when no active rule matches.
+ */
+export function admittingSource(
+  sources: readonly ImSourceConfig[],
+  bot: string,
+  chat: ChatRef,
+): ImSourceConfig | undefined {
+  return sources.find(source => admitsChat(source, bot, chat))
 }
 
 /**
  * Whether a source admits the bot and the chat (its `users` allowlist needs a sender and is checked separately).
+ * A parent chat admitted by `source` automatically admits all of its child thread chats.
  * @param source - one configured admission rule.
  * @param bot - id of the bot that received the message or the interaction.
  * @param chat - the platform chat the event belongs to.
- * @returns true when the rule names this bot (or any bot) and this chat (or every chat).
+ * @returns true when the rule names this bot (or any bot) and this chat (or its parent chat, or every chat).
  */
 export function admitsChat(source: ImSourceConfig, bot: string, chat: ChatRef): boolean {
-  return (source.bot === '*' || source.bot === bot) && allows(source.chats, chat.id)
+  if (source.bot !== '*' && source.bot !== bot) return false
+  if (allows(source.chats, chat.id)) return true
+  return chat.type === 'thread' && chat.parent !== undefined && allows(source.chats, chat.parent.id)
 }
 
 /**

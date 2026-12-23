@@ -1,16 +1,7 @@
 /**
- * User-facing permission presets over the independent sandbox-mode and
- * approval-policy knobs. A switch records the selected preset, then writes
- * changed knobs through their canonical setters. Execution, prompt narration,
- * and replay keep reading their knob folds. The preset event preserves user
- * intent when two presets share a bundle. The Auto review integration may
- * publish one fixed, current-session-only preset with a synchronous admission
- * check; settings defaults remain limited to the configured table. The read
- * side exposes a process catalog plus the current-value-only `permissions`
- * Session projection; the write side ships as the `/permission` command and
- * the `set` Remote, whose Session resource the session controller's resolver
- * names from `request.sessionId`.
- *
+ * Records preset intent even when two presets share settings. Write changed sandbox and approval values
+ * through their own setters. Session-only presets cannot become defaults.
+ * @see [Write path](../README.md#write-path)
  * @module dsh-permission-presets
  */
 import type {} from '@deepseek-ai/dsh-settings'
@@ -174,6 +165,22 @@ export interface Config {
 }
 
 /**
+ * Render a failed switch for the Remote caller. `emit()` aggregates listener
+ * failures, so prefer their messages over the wrapper text; a fence or
+ * validation hint must survive the round trip.
+ * @param error - the thrown value from the preset application.
+ * @returns the actionable message, joined when several listeners failed.
+ */
+function failureMessage(error: unknown): string {
+  if (error instanceof AggregateError) {
+    /* v8 ignore next -- listener failures are Error instances */
+    return error.errors.map(member => member instanceof Error ? member.message : String(member)).join('; ')
+  }
+  /* v8 ignore next -- the setters and the log append only throw Error subclasses */
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
  * Owns the deployment's configured permission presets, the fixed Auto
  * integration hook, and their write path. Requires a confining `ctx.shell` executor and
  * `ctx.approval`; unmatched knob values are reported as
@@ -276,8 +283,15 @@ export class PermissionPresetService extends TypertRemoteService {
           if (!this.names.includes(name)) {
             return { kind: 'error', text: `unknown preset "${name}" (available: ${this.names.join(', ')})` }
           }
-          this.apply(agent.session, name, (policy) => { this.ctx.approval.setPolicy(agent, policy) })
-          return { kind: 'success', text: `preset ${name}` }
+          try {
+            this.apply(agent.session, name, (policy) => { this.ctx.approval.setPolicy(agent, policy) })
+            return { kind: 'success', text: `preset ${name}` }
+          } catch (error: unknown) {
+            // The write path is a dispatch (`sandbox/mode`, `approval/policy`),
+            // so a listener veto arrives as an AggregateError; surface the
+            // veto reason instead of the aggregate message.
+            return { kind: 'error', text: failureMessage(error) }
+          }
         },
       })
     })
@@ -348,9 +362,7 @@ export class PermissionPresetService extends TypertRemoteService {
     try {
       this.apply(session, request.preset, (policy) => { setApproval(session, policy) })
     } catch (error: unknown) {
-      /* v8 ignore next -- the setters and the log append only throw Error subclasses, so `String` has nothing to render. */
-      const message = error instanceof Error ? error.message : String(error)
-      throw new RemoteError('gateway/bad-request', message, {}, { cause: error })
+      throw new RemoteError('gateway/bad-request', failureMessage(error), {}, { cause: error })
     }
     return { currentValue: this.current(session) }
   }

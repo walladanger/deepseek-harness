@@ -1,12 +1,7 @@
 /**
- * Settings shell and ownerless-copy plugin, browser half: renders the
- * `sidebar.settings` occupant — panel chrome, section navigation, and the
- * onboarding stage — and registers everything on the Settings pages that
- * belongs to no single feature: the trigger/header chrome content,
- * local-document action, General section, `settings` dictionaries, and the
- * Host release change confirmation.
- * Feature-owned rows and sections stay with their features.
- * Export discipline: packages/client/AGENTS.md.
+ * Owns Settings navigation, onboarding, shared actions and General settings. Feature plugins supply their
+ * own rows and sections.
+ * @see [Understand the implementation](../../README.md#understand-the-implementation)
  */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 // Type-only: pulls the remoteAccess service merge (ctx.remoteAccess).
@@ -78,7 +73,7 @@ const NS = 'settings'
  * ui-settings' apply, whose activation order relative to this one is NOT
  * constrained; registrations depend on their slots through `slots.inject()`.
  */
-export const inject = ['slots', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'shortcuts', 'modules', 'remoteAccess']
+export const inject = ['slots', 'locale', 'connection', 'remote', 'remote:settings', 'configForms', 'shortcuts', 'modules', 'remoteAccess']
 
 /**
  * Register the `settings` dictionaries, the chrome content, and the General
@@ -113,7 +108,7 @@ export function apply(ctx: ClientContext): void {
       const desktopChannel = channel
       return {
         hooks: { channel: desktopChannel?.store ?? inactiveChannel },
-        ...(desktopChannel === undefined ? {} : { unlock: () => desktopChannel.select('nightly') }),
+        ...(desktopChannel === undefined ? {} : { unlock: () => desktopChannel.unlockNightly() }),
       }
     },
   }, CurrentVersionRow))
@@ -129,7 +124,7 @@ export function apply(ctx: ClientContext): void {
     ctx.effect(() => () => { desktopChannel.dispose() }, 'ui-settings-general: desktop channel')
     ctx.slots.inject('settings.general.group.updates.item', () => ctx.slots.register({
       name: 'settings.general.group.updates.item', id: 'desktop-update-channel', order: 100, locale: NS,
-      inject: () => ({ hooks: { channel: desktopChannel.store }, select: (value: 'nightly' | 'stable') => desktopChannel.select(value) }),
+      inject: () => ({ hooks: { channel: desktopChannel.store }, select: (value: 'nightly' | 'stable' | 'develop') => desktopChannel.select(value) }),
     }, DesktopChannelRow))
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({
       name: 'shell.overlay', id: 'desktop-channel-toast', locale: NS,

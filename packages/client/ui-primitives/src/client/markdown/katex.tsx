@@ -1,23 +1,23 @@
 /**
- * TeX-to-React via KaTeX, replicating the rehype-katex pipeline this renderer
- * replaced: the same three-arm error chain (strict render, `strict: 'ignore'`
- * retry, error span) and a DOM-identical element tree, so settled math keeps
- * its exact markup. KaTeX emits an HTML string; the browser's own HTML parser
- * (`DOMParser`, applying the spec's SVG/MathML foreign-content attribute
- * adjustments KaTeX output relies on) turns it into a tree this module maps
- * onto React elements — KaTeX output is a static span/MathML/SVG vocabulary
- * with no raw user HTML, the same trust shiki's tree gets in CodeBlock.
- *
- * React 18 has no MathML support, so the `.katex-mathml` subtree's elements
- * land in the HTML namespace — exactly as they did under the replaced
- * hast-util-to-jsx-runtime pipeline. The visual arm is the `.katex-html`
- * span tree; the MathML arm serves assistive technology, which reads it by
- * tag name regardless of namespace.
+ * Parses only KaTeX output through DOMParser to preserve SVG and MathML attributes. Retry strict failures
+ * in permissive mode before rendering an error. React 18 creates the assistive MathML elements in the HTML
+ * namespace.
+ * @see [Rendering agent output](../../../README.md#rendering-agent-output)
  */
 
 import { createElement } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import katex from 'katex'
+import type { KatexOptions } from 'katex'
+
+/** KaTeX's parse-only entry, which its typings omit. */
+interface ParsingKatex {
+  /** Parse TeX source to a syntax tree, throwing KaTeX's `ParseError` for source that does not parse. */
+  __parse(tex: string, options: KatexOptions): object
+}
+
+/** The KaTeX module including that entry. */
+const parsingKatex = katex as typeof katex & ParsingKatex
 
 /**
  * Convert one inline `style` attribute string into React's style object.
@@ -53,6 +53,22 @@ function domToReact(node: ChildNode, key: number): ReactNode {
   return children.length === 0
     ? createElement(element.localName, props)
     : createElement(element.localName, props, ...children)
+}
+
+/**
+ * Whether KaTeX typesets TeX source without a parse error.
+ * @param value - The TeX source.
+ * @param displayMode - Display (block) versus inline rendering; some commands, such as `\tag`, parse in one only.
+ * @returns `false` for source that {@link renderTexToReact} would render as an error.
+ */
+export function texParses(value: string, displayMode: boolean): boolean {
+  try {
+    // KaTeX's parse-only entry, which skips building the typeset tree.
+    parsingKatex.__parse(value, { displayMode, strict: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**

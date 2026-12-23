@@ -16,7 +16,7 @@ export const EXISTING_PLUGIN_ENTRY_EXPORTS = {
   '@deepseek-ai/dsh-agent-instructions': [
     'discoverBaselineInstructionFiles', 'loadBaselineInstructions', 'renderAgentInstructions',
   ],
-  '@deepseek-ai/dsh-agent-loop': ['CONFIGURED_AGENT_IDENTITIES_KEY', 'DEFAULT_MAX_PARALLEL_TOOL_CALLS'],
+  '@deepseek-ai/dsh-agent-loop': ['DEFAULT_MAX_PARALLEL_TOOL_CALLS'],
   '@deepseek-ai/dsh-agent-preset-registry': [
     'agentPresetProjectionDefinition', 'auditRows', 'entryListProblem', 'leakedServices',
   ],
@@ -60,21 +60,21 @@ export const EXISTING_PLUGIN_ENTRY_EXPORTS = {
   ],
   '@deepseek-ai/dsh-cua': ['CuaConfig', 'installCua'],
   '@deepseek-ai/dsh-cua-macos': ['GUIDANCE'],
+  '@deepseek-ai/dsh-exec-host': [
+    'EXEC_HOST_DAEMON_UPGRADE_REQUIRED', 'SANDBOX_DENIED', 'SANDBOX_UNAVAILABLE',
+  ],
   '@deepseek-ai/dsh-experimental-claude-code-mods': [
     'DEFAULT_TOOL_ALIASES', 'KNOWN_EVENTS', 'MODS_API_VERSION', 'SERVED_EVENTS', 'defineMod',
   ],
   '@deepseek-ai/dsh-experimental-forge': ['changeRequestKey'],
   '@deepseek-ai/dsh-experimental-inspector': ['resolveInspectorOptions', 'startInspector'],
-  '@deepseek-ai/dsh-experimental-worktree': [
-    'CREATED_RECORD', 'createdWorktreeSchema', 'generatedWorktreeName', 'worktreeProjection',
-  ],
   '@deepseek-ai/dsh-goal': [
     'GOAL_CHANGE_VERSION', 'GoalId', 'applyGoalProjection', 'decodeGoalChange', 'foldGoal', 'goalChangeRef',
     'goalProjectionDefinition',
   ],
   '@deepseek-ai/dsh-goal-round-driver': ['renderGoalRoundPrompt'],
   '@deepseek-ai/dsh-host-directory-picker-auto': [
-    'BACKEND_PACKAGES', 'SURFACE_PACKAGES', 'canExecute', 'hasLinuxChooserBinary', 'resolveDirectoryPickerBackend',
+    'BACKEND_PACKAGES', 'canExecute', 'hasLinuxChooserBinary', 'resolveDirectoryPickerBackend',
   ],
   '@deepseek-ai/dsh-host-directory-picker-browse': ['boundedInsert', 'fullyQualified', 'raceAbort'],
   '@deepseek-ai/dsh-host-directory-picker-native': ['pickNativeDirectory'],
@@ -128,16 +128,6 @@ export const EXISTING_PLUGIN_ENTRY_EXPORTS = {
   ],
   '@deepseek-ai/dsh-sdk-app': ['SDK_APP_STARTUP_SERVICE'],
   '@deepseek-ai/dsh-sdk-jsonrpc-server': ['HarnessSdkJsonRpcServer'],
-  '@deepseek-ai/dsh-session': [
-    'KNOWN_SESSION_EVENT_TYPES', 'SESSION_FORMAT_VERSION', 'Session', 'SessionId', 'SessionLogOffset',
-    'SessionPreparation', 'SessionSeq', 'TOOL_NOT_STARTED', 'TOOL_OUTCOME_UNKNOWN', 'ToolCallRecovery',
-    'adoptSessionEvent', 'appendPluginRecord', 'buildForkSeed', 'canonicalHeader', 'decodeSeqRanges',
-    'deriveEventMessage', 'encodeSeqRanges', 'foldRequestHeader', 'foldSurface', 'headerEquals',
-    'interruptedTurnClosers', 'isAppendSurfaceEvent', 'isReplacementSurfaceEvent', 'isSurfaceEligibleType',
-    'isSurfaceEvent', 'pluginRecordOf', 'snapshotSessionEvent',
-    // SessionData v2 transition: temporary exemption until these values move to a subpath export.
-    'buildSessionHeader', 'needsInheritedSeedMarker', 'validateSessionLog',
-  ],
   '@deepseek-ai/dsh-session-log-deepseek': ['acceptedThrough'],
   '@deepseek-ai/dsh-session-log-export': [
     'DEFAULT_SESSION_LOG_COMPRESSION_LEVEL', 'SESSION_LOG_EXPORT_PATH', 'SESSION_LOG_FILENAME', 'flushLiveSessionLog',
@@ -146,7 +136,7 @@ export const EXISTING_PLUGIN_ENTRY_EXPORTS = {
   ],
   '@deepseek-ai/dsh-session-persistence-jsonl': ['JsonlCompressionSchema'],
   '@deepseek-ai/dsh-session-projection-cache': [
-    'Config', 'checkpointIdentity', 'checkpointRecord', 'checkpointRow', 'projectionCacheDomainSpec',
+    'Config', 'checkpointIdentity', 'checkpointRecord', 'projectionCacheDomainSpec',
   ],
   '@deepseek-ai/dsh-session-query-sqlite': [
     'SESSION_QUERY_SQLITE_APPLICATION_ID', 'SESSION_QUERY_SQLITE_DEFAULT_LIMIT', 'SESSION_QUERY_SQLITE_MAX_LIMIT',
@@ -156,6 +146,11 @@ export const EXISTING_PLUGIN_ENTRY_EXPORTS = {
     'DEFAULT_CANDIDATE_LIMIT', 'DEFAULT_MAX_REFERENCE_BYTES', 'MAX_REFERENCES', 'SESSION_REFERENCE_SCHEME',
     'decodeSessionReferenceUri', 'encodeSessionReferenceUri', 'formatSessionReferenceMention',
     'parseSessionReferenceText',
+  ],
+  // Moved with the plugin entry from @deepseek-ai/dsh-session; the same exports the entry had before the split.
+  '@deepseek-ai/dsh-session-store': [
+    'Session', 'SessionPreparation', 'appendPluginRecord', 'canonicalHeader', 'foldSurface', 'headerEquals', 'pluginRecordOf',
+    'validateSessionLog',
   ],
   '@deepseek-ai/dsh-session-telemetry-otel': [
     'Config', 'DEFAULT_SHUTDOWN_TIMEOUT_MILLIS', 'DEFAULT_TELEMETRY_MODE', 'SessionTelemetryMode',
@@ -178,7 +173,7 @@ export const EXISTING_PLUGIN_ENTRY_EXPORTS = {
   '@deepseek-ai/dsh-storage-json': ['JsonStorageBackend'],
   '@deepseek-ai/dsh-storage-sqlite': ['STORAGE_SQLITE_SCHEMA_VERSION', 'SqliteStorageBackend'],
   '@deepseek-ai/dsh-subagent': [
-    'AssistantOutputFold', 'NO_START_CAPABILITIES', 'ROOT_AGENT_NAME', 'STRUCTURED_OUTPUT_TOOL',
+    'AssistantOutputFold', 'NO_START_CAPABILITIES', 'ROOT_AGENT_NAME',
     'SUBAGENT_DESCRIPTOR_VERSION', 'SubagentRunId', 'appendDelegatedPolicyOverrides', 'applyChildComposition',
     'assertPositiveFinite', 'assertSubagentMaxDepth', 'assertUsableCwd', 'captureDelegatedPolicyOverrides',
     'childSessionMeta', 'delegationDepthOf', 'finalAssistantOutput', 'foldSubagentDescriptor',
@@ -242,7 +237,6 @@ export const EXISTING_PLUGIN_ENTRY_EXPORTS = {
     'WEB_SEARCH_DEEPSEEK_SETTINGS_NAMESPACE',
   ],
   '@deepseek-ai/dsh-webhook': ['WebhookDeliveryId', 'WebhookRuleId', 'WebhookSourceId'],
-  '@deepseek-ai/dsh-workflow-ptc': ['materializeFromRealm', 'validateMeta'],
   '@deepseek-ai/dsh-workspace': [
     'WorkspaceId', 'realpathNormalize', 'workspaceDomainSpec', 'workspaceDomainState', 'workspaceRecord',
   ],

@@ -217,7 +217,7 @@ export interface ApprovalCardInput {
   subject?: { name: string; icon?: string }
   /** Optional tool-owned detail rendered through the existing child slot. */
   callId?: ToolCallId
-  /** Caller-specific scope label; ordinary approvals use Allow once. */
+  /** Caller-specific scope label; ordinary approvals use Allow once and rememberable approvals use Allow. */
   allowLabel?: string
   /** Whether the caller still accepts an answer. */
   canAnswer: () => boolean
@@ -225,6 +225,18 @@ export interface ApprovalCardInput {
   onAllow: () => Promise<void>
   /** Refuse this request. */
   onReject: () => Promise<void>
-  /** Explicit persistent choice; absent when the caller cannot save permission. */
-  onAlways?: () => Promise<void>
+  /** Persistent choices paired with the remember checkbox; absent when the caller cannot save decisions. */
+  remember?: {
+    /** Grant persistently when the remember checkbox is checked. */
+    onAllow: () => Promise<void>
+    /** Refuse persistently when the remember checkbox is checked. */
+    onReject: () => Promise<void>
+  }
+  /** Auto-reject countdown in the Reject button. Pointer motion, focus, and key presses request a hold. */
+  rejectCountdown?: {
+    /** Remaining milliseconds before the Host rejects the request. */
+    readonly remainingMs: number
+    /** Permanently clear the countdown once the user attends to the card. */
+    readonly onClear: () => void
+  }
 }

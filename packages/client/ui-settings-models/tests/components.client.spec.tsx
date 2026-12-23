@@ -281,7 +281,7 @@ function ctxWith(face: object): PageContext {
   const existing = contexts.get(face)
   if (existing !== undefined) return existing
   const ctx = Object.assign(new Context(), { remote: { ...face,
-    session: { initializeDefaultModel: async () => ({ ok: true, value: undefined }) },
+    models: { initializeDefaultModel: async () => ({ ok: true, value: undefined }) },
   } })
   contexts.set(face, ctx)
   return ctx
@@ -783,6 +783,7 @@ describe('ModelsSection', () => {
     ]))
     await mountFace(scripted)
     expect(screen.getByRole('alert').textContent).toBe(failure)
+    expect(screen.getByRole('link', { name: en.modelsGuide }).getAttribute('href')).toBe(en.modelsGuideUrl)
     fireEvent.click(screen.getByRole('button', { name: openaiCopy(en.editProvider) }))
     expect(await screen.findByRole('button', { name: en.keyReplace })).toBeTruthy()
     expect(screen.getByRole('button', { name: en.add })).toBeTruthy()
@@ -1139,7 +1140,15 @@ describe('ModelsSection', () => {
     fireEvent.change(screen.getByLabelText(`${en.modelName} 3`), { target: { value: 'Private Preview' } })
     // Only row 3 is open, so its capacity is addressed by its own label.
     fireEvent.change(screen.getByLabelText(`${en.contextWindow} 3`), { target: { value: '131072' } })
-    fireEvent.click(within(screen.getByRole('group', { name: `${en.modelInputTypes} 3` })).getByRole('checkbox', { name: en.modelInputImage }))
+    // An added DeepSeek row starts with image input selected.
+    const inputs = within(screen.getByRole('group', { name: `${en.modelInputTypes} 3` }))
+    expect(inputs.getByRole('checkbox', { name: en.modelInputText })).toHaveProperty('checked', true)
+    expect(inputs.getByRole('checkbox', { name: en.modelInputImage })).toHaveProperty('checked', true)
+    // Clearing image and selecting it again writes the row back through the editor.
+    fireEvent.click(inputs.getByRole('checkbox', { name: en.modelInputImage }))
+    expect(inputs.getByRole('checkbox', { name: en.modelInputImage })).toHaveProperty('checked', false)
+    fireEvent.click(inputs.getByRole('checkbox', { name: en.modelInputImage }))
+    expect(inputs.getByRole('checkbox', { name: en.modelInputImage })).toHaveProperty('checked', true)
     fireEvent.click(screen.getByText(en.apply))
 
     await waitFor(() => { expect(mutate).toHaveBeenCalledTimes(1) })
@@ -1277,8 +1286,8 @@ describe('ModelsSection', () => {
         value: [
           DEFAULT_DEEPSEEK_MODELS[0],
           { ...DEFAULT_DEEPSEEK_MODELS[1], maxTokens: 64_000 },
-          { id: 'private-preview' },
-          { id: 'private-preview-2' },
+          { id: 'private-preview', inputModalities: ['text', 'image'] },
+          { id: 'private-preview-2', inputModalities: ['text', 'image'] },
         ],
       }],
       0,
@@ -1705,7 +1714,7 @@ describe('ModelsSection', () => {
 
   it('saves credentials without changing the default model', async () => {
     const { ctx, set } = await mountDeepSeekCard()
-    const initialize = vi.spyOn(ctx.remote.session, 'initializeDefaultModel')
+    const initialize = vi.spyOn(ctx.remote.models, 'initializeDefaultModel')
     fireEvent.change(await screen.findByLabelText(en.keyInput), { target: { value: 'test-key' } })
     fireEvent.click(screen.getByText(en.apply))
     await waitFor(() => { expect(screen.queryByText(en.apply)).toBeNull() })
@@ -1904,6 +1913,8 @@ describe('ModelsSection', () => {
     fireEvent.change(screen.getByLabelText<HTMLInputElement>(en.baseUrl), { target: { value: 'https://mine' } })
     fireEvent.click(screen.getByText(en.apply))
     await screen.findByText(en.conflict)
+    // The guide explains a refused profile, not a concurrent edit.
+    expect(screen.queryByRole('link', { name: en.modelsGuide })).toBeNull()
     expect(set).not.toHaveBeenCalled()
   })
 
@@ -1913,8 +1924,15 @@ describe('ModelsSection', () => {
     })
     fireEvent.click(screen.getByText(en.customized))
     fireEvent.change(screen.getByLabelText<HTMLInputElement>(en.baseUrl), { target: { value: 'https://next' } })
+    expect(document.querySelector('[data-footer-note]')).toBeNull()
     fireEvent.click(screen.getByText(en.apply))
     await screen.findByText('the host refused')
+    const guide = screen.getByRole('link', { name: en.modelsGuide })
+    expect(guide.getAttribute('href')).toBe(en.modelsGuideUrl)
+    expect(guide.getAttribute('target')).toBe('_blank')
+    // The card names the state its stylesheet reads to keep a focused field
+    // clear of the taller footer.
+    expect(guide.closest('[data-footer-note]')).not.toBeNull()
     // Not stuck in `applying…`: the finally cleared busy, so Apply is live again.
     expect(screen.getByText(en.apply)).toBeTruthy()
   })

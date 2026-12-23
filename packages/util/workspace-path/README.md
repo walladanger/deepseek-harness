@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Browser-safe path helpers shared by Workspace-facing client and controller packages. The package joins Workspace-relative paths, abbreviates POSIX home directories for display, derives Workspace titles from POSIX or Windows paths, splits a path into its directories and final segment for display, and owns the `dsh-resource://file/…` address grammar that names a workspace file across the Sidebar and the resource model. `relativizeToCwd` removes the workspace prefix for display while preserving paths outside that directory. It has no Cordis service or runtime state.
+Browser-safe path helpers shared by Workspace-facing client and controller packages. The package joins Workspace-relative paths, abbreviates POSIX home directories, derives Workspace titles, splits a path into its directories and final segment for display, and owns the `dsh-resource://file/…` address grammar that names a workspace file across the Sidebar and the resource model. It also reads paths against a root: `relativizeToCwd` removes the prefix for display, `relativePathUnder` returns what an absolute path spells below a root, and `relativeDirectoryUnder` names an absolute directory as a tree keys one, normalizing separators and `.` segments. It has no Cordis service or runtime state.
 
 ## Table of Contents
 
@@ -21,6 +21,8 @@ Browser-safe path helpers shared by Workspace-facing client and controller packa
 
 <a id="file-addresses"></a>
 ## File addresses
+
+`resolveWorkingDirectory(projected, fallback)` returns a projected string or the fallback directory. `listedWorkingDirectory(list, id)` reads the local directory from a Session’s list row by ID: the row’s projected `workingDirectory`, otherwise its original `cwd`. An ID without a row or an unknown directory yields `undefined`.
 
 A resource address is `dsh-resource://<type>/…`, and the type — the URI host — is the resource protocol key (`file`, or one a plugin declares in `ResourceProtocolMap`); any other scheme is a navigation protocol, defined elsewhere. `dsh-resource://file/session/<sessionId>/<path>` names the Session that authorizes the Host read and a workspace-relative or absolute path. Leading slashes remain part of the path: `/etc/hosts` is `dsh-resource://file/session/s//etc/hosts`, a Windows drive is `dsh-resource://file/session/s/C:/x/y.txt`, and UNC is `dsh-resource://file/session/s///server/share/y.txt`. The Host resolves paths and enforces access. The `absolute/<path>` form remains parseable but carries no authorizing Session, so the file provider cannot read it and Preview does not claim it; neither current nor Tab Session is borrowed. The grammar lives in [`src/file-address.ts`](src/file-address.ts); the path helpers stay in [`src/index.ts`](src/index.ts), which re-exports it.
 

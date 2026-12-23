@@ -6,7 +6,7 @@
  * it redraws only when its own props change.
  */
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import clsx from 'clsx'
 import { flushSync } from 'react-dom'
 import {
@@ -25,6 +25,7 @@ import {
 import { codeSideAt, readCodeSelection } from './code-selection.ts'
 import { reviewMatches, selectReviewLines, type ReviewSelection } from './review.ts'
 import { ReviewThread, useFileReview } from './ReviewThread.tsx'
+import { placeReviews, type PlacedReview } from './review-place.ts'
 import { OutdatedThreads, ThreadCard, type FileThreads, type LineThread, type ThreadActions } from './ReviewThreads.tsx'
 import type { FileReviewState } from './review-queue.ts'
 import { ReviewComposer, type ReviewActions } from './ReviewComposer.tsx'
@@ -113,6 +114,8 @@ export interface DiffFileProps {
   readonly wrap: boolean
   /** Badge text after the path, or empty for none. */
   readonly badge: string
+  /** The letter a narrow view draws in place of the badge text, or empty without a badge. */
+  readonly badgeLetter: string
   /** Hover text of the path: both paths of a renamed file, else the path. */
   readonly tooltip: string
   /** Whether the reader marked this change viewed, or marked an earlier change of the file. */
@@ -144,20 +147,45 @@ export interface DiffFileProps {
   readonly t: Translate
 }
 
+/** The line counts {@link Counts} draws for one file. */
+type CountedFile = Pick<ForgeDiffFile, 'additions' | 'deletions' | 'binary'>
+
+const addedCount = (file: CountedFile): string => `+${file.additions.toLocaleString('en-US')}`
+const deletedCount = (file: CountedFile): string => `−${file.deletions.toLocaleString('en-US')}`
+
+/** The width {@link Counts} reads from the nearest ancestor that sets it, in `ch` of the counts' monospace font. */
+export type CountsColumn = CSSProperties & { '--forge-deleted-width': string }
+
 /**
- * Render added and deleted line counts, or the binary label for binary content.
+ * Size the deleted count of a list of files to the list's widest `−N`. The counts end at a row's trailing edge, so
+ * with one width for the deleted count every row under the element that takes the style also ends its added count on
+ * one edge.
+ * @param files - every file the list can show.
+ * @returns the style for the list's container.
+ */
+export function countsColumn(files: readonly CountedFile[]): CountsColumn {
+  let deleted = 0
+  for (const file of files) {
+    if (!file.binary) deleted = Math.max(deleted, deletedCount(file).length)
+  }
+  return { '--forge-deleted-width': `${deleted}ch` }
+}
+
+/**
+ * Render added and deleted line counts, or the binary label for binary content. Under a container styled with
+ * {@link countsColumn}, the deleted count fills that width from the trailing edge.
  * @param props - the counts and copy.
  * @returns the counts.
  */
 export function Counts({ file, t }: {
-  readonly file: Pick<ForgeDiffFile, 'additions' | 'deletions' | 'binary'>
+  readonly file: CountedFile
   readonly t: Translate
 }): ReactNode {
   if (file.binary) return <span>{t('diff.binaryLabel')}</span>
   return (
     <span className={css.counts}>
-      <span className={css.added}>{`+${file.additions.toLocaleString('en-US')}`}</span>
-      <span className={css.deleted}>{`−${file.deletions.toLocaleString('en-US')}`}</span>
+      <span className={css.added}>{addedCount(file)}</span>
+      <span className={css.deleted}>{deletedCount(file)}</span>
     </span>
   )
 }
@@ -282,6 +310,63 @@ function pairKind(pair: SplitRow): 'context' | 'change' {
   return pair.left !== null && pair.left.kind === 'context' ? 'context' : 'change'
 }
 
+/** An open comment editor for one range, which closes itself out of the ranges being written. */
+function RangeEditor({ item, actions, visible, setEditors, t }: {
+  readonly item: ReviewSelection
+  readonly actions: ReviewActions
+  readonly visible: boolean
+  readonly setEditors: Dispatch<SetStateAction<readonly ReviewSelection[]>>
+  readonly t: Translate
+}) {
+  const comment = item.comment
+  const close = useCallback((): void => {
+    setEditors(list => list.filter(open => !sameRange(open.comment, comment)))
+  }, [comment, setEditors])
+  return <ReviewComposer selection={item} visible={visible} actions={actions} close={close} t={t} />
+}
+
+/** Whether a line of one side falls between the first line of the first of some hunks and the last line of the last. */
+function inSpan(file: ForgeDiffFile, hunks: readonly number[], side: 'L' | 'R', line: number): boolean {
+  const first = file.hunks[Number(hunks[0])]
+  const last = file.hunks[Number(hunks.at(-1))]
+  /* v8 ignore next -- a folded row names at least one hunk of the file */
+  if (first === undefined || last === undefined) return false
+  if (side === 'L') return line >= first.oldStart && line < last.oldStart + last.oldLines
+  return line >= first.newStart && line < last.newStart + last.newLines
+}
+
+/**
+ * Whether a saved comment carries the Code updated tag: a draft once its hunk or the head changed, since it can then no
+ * longer move into the pending review, and any other comment once one of its lines no longer reads as written.
+ */
+function tagged(item: PlacedReview, actions: ReviewActions, file: ForgeDiffFile): boolean {
+  if (item.thread.kind === 'pending') return !reviewMatches(item.thread.selection, actions.source, file)
+  return item.place.outdated
+}
+
+/** One saved comment as its card, which names the lines the comment follows now unless they changed. */
+function SavedComment({ item, file, actions, locked, t }: {
+  readonly item: PlacedReview
+  readonly file: ForgeDiffFile
+  readonly actions: ReviewActions
+  readonly locked: boolean
+  readonly t: Translate
+}): ReactNode {
+  const line = item.place.outdated ? undefined : item.place.line
+  return <ReviewThread thread={item.thread} actions={actions} locked={locked} outdated={tagged(item, actions, file)} line={line} t={t} />
+}
+
+/** The saved comments of a file whose lines do not draw, in the order of their places. */
+function SavedComments({ file, comments, actions, t }: {
+  readonly file: ForgeDiffFile
+  readonly comments: FileReviewState
+  readonly actions: ReviewActions
+  readonly t: Translate
+}): ReactNode {
+  const placed = useMemo(() => placeReviews(comments.threads, file, undefined), [comments.threads, file])
+  return placed.map(item => <SavedComment key={item.thread.key} item={item} file={file} actions={actions} locked={comments.locked} t={t} />)
+}
+
 /** The hunks of one file with their collapsed and expanded unchanged lines. */
 function Lines({ file, text, open, handlers, split, wrap, review, visible, comments, threads, folded, annotations, t }: Pick<DiffFileProps,
   'file' | 'text' | 'open' | 'handlers' | 'split' | 'wrap' | 'review' | 'visible' | 'threads' | 'folded' | 't'> & LinesNotes): ReactNode {
@@ -308,6 +393,33 @@ function Lines({ file, text, open, handlers, split, wrap, review, visible, comme
   const dragging = useRef<'gutter' | 'add' | 'text' | null>(null)
   const [selecting, setSelecting] = useState(false)
   const [nativeSide, setNativeSide] = useState<'L' | 'R' | null>(null)
+  // The one hover plus of these lines and the number it stands at.
+  const hoverPlus = useRef<HTMLSpanElement>(null)
+  const offered = useRef<HTMLElement | null>(null)
+  // Stands the hover plus at the number a hovered row or cell offers it for, named by that line, or hides it. The plus
+  // is outside the rows and moves by `translate` without a render, so crossing a row runs no layout.
+  const offer = (scope: Element | null): void => {
+    const plus = hoverPlus.current, frame = root.current
+    const gutter = scope?.querySelector<HTMLElement>('[data-review-hover]') ?? null
+    const name = gutter?.dataset.reviewHover
+    // A refresh renumbers a line in the number element it keeps, and a plus drawn again names none: the same element
+    // skips the work only while the plus still names its line.
+    if (plus === null || frame === null || (gutter === offered.current && name === plus.dataset.reviewAdd)) return
+    offered.current = gutter
+    if (gutter === null || name === undefined) {
+      plus.removeAttribute('data-review-add')
+      // A hidden box still extends the scroll range of the lines, so it returns to their origin.
+      plus.style.translate = ''
+      return
+    }
+    const box = frame.getBoundingClientRect(), number = gutter.getBoundingClientRect()
+    // A unified row that shows both numbers stands the left plus past the right number too, as the labeled plus does.
+    const past = !columns && singleSide === null && name.startsWith('L') ? number.width : 0
+    const x = number.right + past - box.left + frame.scrollLeft - 4
+    const y = number.top + number.height / 2 - box.top + frame.scrollTop
+    plus.style.translate = `${x}px ${y}px`
+    plus.dataset.reviewAdd = name
+  }
   const nativeSelection = useCallback((): void => {
     if (nativeSide === null || root.current === null || review === undefined) return
     const selected = readCodeSelection(root.current, nativeSide)
@@ -370,15 +482,18 @@ function Lines({ file, text, open, handlers, split, wrap, review, visible, comme
       window.removeEventListener('pointercancel', finish)
     }
   }, [selecting, nativeSelection])
-  // A hunk that holds an open comment form or a comment saved in this browser stays drawn: folding it would move the form,
-  // which loses its text, and show the saved comment as written on lines the diff no longer has.
+  const sides = useMemo((): FileSides | undefined => lines === undefined ? undefined
+    : { new: lines, old: oldSideLines(lines, file.hunks) }, [lines, file.hunks])
+  // The saved comments with the line each one follows now, in the order of those lines.
+  const placed = useMemo(() => placeReviews(comments.threads, file, sides), [comments.threads, file, sides])
+  // A hunk that holds an open comment form or the place of a comment saved in this browser stays drawn: folding it would
+  // move the form, which loses its text, and take the saved comment away from its line.
   const foldHunks = useMemo(() => {
     if (folded === undefined) return undefined
     const holds = (index: number): boolean => editors.some(item => inHunks(file, [index], item.comment.side, item.comment.endLine))
-      || (review !== undefined && comments.threads.some(thread => reviewMatches(thread.selection, review.source, file)
-        && inHunks(file, [index], thread.selection.comment.side, thread.selection.comment.endLine)))
+      || placed.some(item => inHunks(file, [index], item.thread.selection.comment.side, item.place.line))
     return new Set([...folded.hunks].filter(index => !holds(index)))
-  }, [folded, editors, review, comments.threads, file])
+  }, [folded, editors, placed, file])
   // Runs whose lines stay the same keep their tokens when the file's text arrives or another gap expands.
   const kept = useMemo(() => new Map<string, SideSpans>(), [file, highlighter])
   const prepared = useMemo(() => segmentsOf(file, lines, open, foldHunks).map((segment): Prepared => {
@@ -393,8 +508,6 @@ function Lines({ file, text, open, handlers, split, wrap, review, visible, comme
   // Rows drawn after collapsed lines take the colors of the lines before them once the whole file is known, after they draw.
   const runs = useMemo(() => prepared.flatMap(segment => segment.kind !== 'rows' ? []
     : [segment.oldRun, segment.newRun].filter((run): run is SideRun => run !== undefined)), [prepared])
-  const sides = useMemo((): FileSides | undefined => lines === undefined ? undefined
-    : { new: lines, old: oldSideLines(lines, file.hunks) }, [lines, file.hunks])
   const corrected = useContextHighlight(runs, sides, file.digest, highlighter, root, selecting)
   const spansOf = (spans: SideSpans, run: SideRun | undefined): SideSpans => run === undefined ? spans
     : corrected.get(runKey(file.digest, run)) ?? spans
@@ -425,7 +538,7 @@ function Lines({ file, text, open, handlers, split, wrap, review, visible, comme
   // The browser paints a native text range itself; a gutter range and every open editor's range take the highlight.
   const marked = (side: 'L' | 'R', line: number | null): boolean => line !== null
     && ((selected(side, line) && nativeSide === null) || editors.some(item => covers(item, side, line)))
-  // `hover` adds the mouse shortcut: a plus shown while a hovering pointer is over this side of the row.
+  // `hover` offers the mouse shortcut: the hover plus stands at this number while a hovering pointer is over this side of the row.
   const number = (side: 'L' | 'R', line: number | null, hover: boolean): ReactNode => {
     if (line === null || review === undefined || !file.hunks.some((hunk) => {
       const start = side === 'L' ? hunk.oldStart : hunk.newStart
@@ -435,7 +548,7 @@ function Lines({ file, text, open, handlers, split, wrap, review, visible, comme
     }
     const plus = !selecting && selection !== null && selection.comment.side === side && selection.comment.endLine === line
       ? selection : null
-    return <span className={clsx(css.number, reviewCss.gutter)} data-review-side={side}
+    return <span className={clsx(css.number, reviewCss.gutter)} data-review-side={side} data-review-hover={hover && plus === null ? `${side}${line}` : undefined}
       onPointerEnter={(event) => { if (dragging.current === 'gutter' && origin.current?.side === side && event.buttons === 1) choose(side, line, true) }}>
       <button type="button" className={reviewCss.line}
         aria-label={t('review.selectLine', { line: `${side}${line}` })} aria-pressed={selected(side, line)}
@@ -462,22 +575,6 @@ function Lines({ file, text, open, handlers, split, wrap, review, visible, comme
           </button>
         </Tooltip>
       )}
-      {/* Keyboard and assistive technology reach the same editor through the line button and the labeled plus above. */}
-      {hover && plus === null && (
-        <span className={reviewCss.hoverAdd} aria-hidden="true" data-review-add={`${side}${line}`}
-          onPointerDown={(event) => {
-            if (event.button !== 0) return
-            event.preventDefault()
-            // A refused range keeps the previous selection, which the release must not open.
-            if (!choose(side, line, event.shiftKey)) return
-            window.getSelection()?.removeAllRanges()
-            setNativeSide(null)
-            dragging.current = 'add'
-            setSelecting(true)
-          }}>
-          <IconPlusOutlineRegular size={14} />
-        </span>
-      )}
     </span>
   }
   const cell = (value: SplitCell | null, spans: SideSpans, side: 'L' | 'R'): ReactNode => value === null
@@ -490,7 +587,18 @@ function Lines({ file, text, open, handlers, split, wrap, review, visible, comme
     && (selection.comment.side === 'L' ? old : next) === selection.comment.endLine
   const rows: ReactNode[] = []
   const unplacedEditors = new Set(editors)
-  const remaining = new Set(comments.threads)
+  const remaining = new Set(placed)
+  const savedOf = (item: PlacedReview, actions: ReviewActions): ReactNode =>
+    <SavedComment key={`record-${item.thread.key}`} item={item} file={file} actions={actions} locked={comments.locked} t={t} />
+  // The saved comments whose place is among lines a row stands for, after that row.
+  const savedIn = (holds: (side: 'L' | 'R', line: number) => boolean): void => {
+    if (review === undefined) return
+    for (const item of remaining) {
+      if (!holds(item.thread.selection.comment.side, item.place.line)) continue
+      rows.push(savedOf(item, review))
+      remaining.delete(item)
+    }
+  }
   // A host thread follows the row of its last line, or the collapsed unchanged lines that hold it.
   const unplaced = new Set(threads === undefined ? [] : threads.lines.map(item => ({ ...item, actions: threads.actions })))
   const threadCard = (item: LineThread & { readonly actions: ThreadActions }): ReactNode =>
@@ -515,11 +623,10 @@ function Lines({ file, text, open, handlers, split, wrap, review, visible, comme
         nodes.push(editorOf(item, review))
         unplacedEditors.delete(item)
       }
-      for (const thread of remaining) {
-        const comment = thread.selection.comment
-        if (comment.side !== side || comment.endLine !== line || !reviewMatches(thread.selection, review.source, file)) continue
-        nodes.push(<ReviewThread key={`record-${thread.key}`} thread={thread} actions={review} locked={comments.locked} outdated={false} t={t} />)
-        remaining.delete(thread)
+      for (const item of remaining) {
+        if (item.thread.selection.comment.side !== side || item.place.line !== line) continue
+        nodes.push(savedOf(item, review))
+        remaining.delete(item)
       }
     }
     for (const item of unplaced) {
@@ -536,8 +643,7 @@ function Lines({ file, text, open, handlers, split, wrap, review, visible, comme
     return nodes
   }
   const editorOf = (item: ReviewSelection, actions: ReviewActions): ReactNode =>
-    <ReviewComposer key={`comment-${rangeKey(item)}`} selection={item} visible={visible} actions={actions}
-      close={() => { setEditors(list => list.filter(open => !sameRange(open.comment, item.comment))) }} t={t} />
+    <RangeEditor key={`comment-${rangeKey(item)}`} item={item} actions={actions} visible={visible} setEditors={setEditors} t={t} />
   // Side by side, a row's comments sit in a row of two cells under its columns, each continuing its line's background.
   const notes = (key: string, pair: SplitRow): void => {
     const left = commentsAt('L', pair.left?.no ?? null)
@@ -583,6 +689,7 @@ function Lines({ file, text, open, handlers, split, wrap, review, visible, comme
     const newSpans = segment.kind === 'rows' ? spansOf(segment.new, segment.newRun) : undefined
     if (segment.kind === 'gap') {
       rows.push(gapRow(segment))
+      savedIn((side, line) => hidesLine(segment, side, line))
       for (const item of unplaced) {
         if (!hidesLine(segment, item.place.side, item.place.endLine)) continue
         rows.push(threadCard(item))
@@ -601,6 +708,8 @@ function Lines({ file, text, open, handlers, split, wrap, review, visible, comme
         <span className={css.lensFoldText}>{t('filterLens.folded', { count: String(segment.hunks.length), lens: foldLens })}</span>
         <span className={css.lensFoldAction}>{t('filterLens.unfold')}</span>
       </button>)
+      // A folded hunk holds no saved comment, so only the unchanged lines between folded hunks can.
+      savedIn((side, line) => inSpan(file, segment.hunks, side, line))
       for (const item of unplaced) {
         if (!inHunks(file, segment.hunks, item.place.side, item.place.endLine)) continue
         rows.push(threadCard(item))
@@ -636,9 +745,8 @@ function Lines({ file, text, open, handlers, split, wrap, review, visible, comme
   if (review !== undefined) {
     // An editor whose last line no longer draws, after a refresh or a narrower choice of commits, follows the lines.
     for (const item of unplacedEditors) rows.push(editorOf(item, review))
-    for (const thread of remaining) {
-      rows.push(<ReviewThread key={`record-${thread.key}`} thread={thread} actions={review} locked={comments.locked} outdated t={t} />)
-    }
+    // A saved comment whose place no row and no collapsed lines hold, such as a line past the end of the file.
+    for (const item of remaining) rows.push(savedOf(item, review))
   }
   for (const item of unplaced) rows.push(threadCard(item))
   for (const item of unplacedNotes) rows.push(annotationOf(item))
@@ -657,7 +765,34 @@ function Lines({ file, text, open, handlers, split, wrap, review, visible, comme
         select(null)
         setSelecting(true)
       })
-    }}>{rows}</div>
+    }}
+    onPointerOver={(event) => {
+      const target = event.target as Element
+      if (hoverPlus.current?.contains(target) !== true) offer(target.closest('[data-diff-side], [data-diff-line]'))
+    }}
+    onPointerLeave={() => { offer(null) }}>
+    {/* Keyboard and assistive technology reach the same editor through the line buttons and the labeled plus. The hover
+        plus precedes the rows, so a labeled plus at the same place takes the press. */}
+    {review !== undefined && (
+      <span ref={hoverPlus} className={reviewCss.hoverAdd} aria-hidden="true"
+        onPointerDown={(event) => {
+          // The number names the line as it is at the press: a refresh under a resting pointer may have renumbered or
+          // removed the line the plus was named for.
+          const name = offered.current?.isConnected === true ? offered.current.dataset.reviewHover : undefined
+          if (event.button !== 0 || name === undefined) return
+          event.preventDefault()
+          // A refused range keeps the previous selection, which the release must not open.
+          if (!choose(name.startsWith('L') ? 'L' : 'R', Number(name.slice(1)), event.shiftKey)) return
+          window.getSelection()?.removeAllRanges()
+          setNativeSide(null)
+          dragging.current = 'add'
+          setSelecting(true)
+        }}>
+        <IconPlusOutlineRegular size={14} />
+      </span>
+    )}
+    {rows}
+  </div>
 }
 
 /** Whether a file's body draws its hunks line by line rather than a note or a collapsed strip. */
@@ -669,8 +804,7 @@ function drawsLines(file: ForgeDiffFile, large: boolean, revealed: boolean): boo
 function Content(props: DiffFileProps & { readonly notes: FileAnnotations }): ReactNode {
   const { file, large, revealed, handlers, review, threads, notes, t } = props
   const comments = useFileReview(review, file.path)
-  const records = review === undefined ? null : comments.threads.map(thread => <ReviewThread key={thread.key} thread={thread}
-    actions={review} locked={comments.locked} outdated={!reviewMatches(thread.selection, review.source, file)} t={t} />)
+  const records = review === undefined ? null : <SavedComments file={file} comments={comments} actions={review} t={t} />
   const lineThreads = <>
     {threads?.lines.map(item =>
       <ThreadCard key={item.thread.id} thread={item.thread} place={item.place} actions={threads.actions} t={t} />)}
@@ -712,6 +846,27 @@ function Body(props: DiffFileProps): ReactNode {
   </>
 }
 
+/** One row of a file's menu: it closes the menu, then runs the action. */
+function FileMenuAction({ action, close, t }: {
+  readonly action: DiffFileAction
+  readonly close: () => void
+  readonly t: Translate
+}) {
+  const run = useCallback((): void => {
+    close()
+    action.run()
+  }, [action, close])
+  return (
+    <MenuItemButton
+      separatorBefore={action.separated === true}
+      disabled={action.disabled === true}
+      onSelect={run}
+    >
+      {t(action.label)}
+    </MenuItemButton>
+  )
+}
+
 /** File actions live only while their owning tab is visible. */
 function FileMenu({ name, file, handlers, t }: {
   readonly name: string
@@ -720,6 +875,7 @@ function FileMenu({ name, file, handlers, t }: {
   readonly t: Translate
 }): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
+  const close = useCallback((): void => { setMenuOpen(false) }, [])
   return (
     <Menu
       open={menuOpen}
@@ -727,7 +883,7 @@ function FileMenu({ name, file, handlers, t }: {
       align="end"
       dense
       autoFocus
-      onClose={() => { setMenuOpen(false) }}
+      onClose={close}
       anchor={(
         <button
           type="button"
@@ -742,17 +898,7 @@ function FileMenu({ name, file, handlers, t }: {
       )}
     >
       {handlers.actions(file).map(action => (
-        <MenuItemButton
-          key={action.label}
-          separatorBefore={action.separated === true}
-          disabled={action.disabled === true}
-          onSelect={() => {
-            setMenuOpen(false)
-            action.run()
-          }}
-        >
-          {t(action.label)}
-        </MenuItemButton>
+        <FileMenuAction key={action.label} action={action} close={close} t={t} />
       ))}
       {menuOpen && <div className={css.menuPlugins}>{handlers.fileMenu(file, () => { setMenuOpen(false) })}</div>}
     </Menu>
@@ -792,7 +938,8 @@ function WriteTool({ kind, name, file, disabled, handlers, t }: {
  */
 function DiffFileSection(props: DiffFileProps): ReactNode {
   const {
-    file, expanded, large, revealed, badge, tooltip, viewed, viewedNote, viewedDisabled, writes, writing = false, threads, handlers, t,
+    file, expanded, large, revealed, badge, badgeLetter, tooltip, viewed, viewedNote, viewedDisabled, writes, writing = false,
+    threads, handlers, t,
   } = props
   const name = file.path.slice(file.path.lastIndexOf('/') + 1)
   const element = useRef<HTMLElement | null>(null)
@@ -841,7 +988,15 @@ function DiffFileSection(props: DiffFileProps): ReactNode {
             </Tooltip>
           )}
           <span className={css.fileSpacer} data-forge-path-spacer="" />
-          {badge !== '' && <span className={css.badge}>{badge}</span>}
+          {badge !== '' && (
+            // The tooltip repeats the badge's words where they are cut: past half the title, or to their letter in a narrow view.
+            <Tooltip label={badge} side="bottom" portal delayMs={500} openOnClick onlyWhenClipped>
+              <span className={css.badge} data-forge-file-badge="">
+                <span className={css.badgeText}>{badge}</span>
+                <span className={css.badgeLetter} aria-hidden="true">{badgeLetter}</span>
+              </span>
+            </Tooltip>
+          )}
         </span>
         {!file.binary && <Counts file={file} t={t} />}
         {writes !== undefined && (

@@ -1,18 +1,10 @@
 /**
- * Official popupSelect shell: renders one session's PopupSelectController
- * store into the conversation.input.overlay anchor. Unlike the slash menu
- * (combobox — textarea keeps focus), this shell focuses its search input on
- * desktop; phones and tablets require explicit search focus. Typing filters
- * the loaded options locally, Enter and Tab accept the filtered highlight,
- * ↑↓ walk it (wrapping,
- * scrolled into view), and Escape and Shift+Tab dismiss back to the composer.
- * ←→ keep the search input's native caret. Any pointer interaction outside the
- * box dismisses (the click's own target takes focus). Closed state renders
- * null; the overlay slot stays mounted. The card height clamps to the space
- * above the composer.
+ * Presents a Session's popupSelect options. Focus search automatically only on desktop. Keyboard dismissal
+ * returns focus to the composer while outside clicks keep their target's focus.
+ * @see [Kinds and decorations](../../README.md#kinds-and-decorations)
  */
 import { MenuGroup, MenuSurface, observeStickyMenuGroups } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { Fragment, useEffect, useMemo, useRef } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef } from 'react'
 import { useSyncExternalStore } from 'react'
 import clsx from 'clsx'
 import { IconCheckOutlineRegular, isMobileDevice, RiskConfirmation, useAnchoredMaxHeight } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -89,14 +81,7 @@ export function PopupSelectView({ popup, t }: PopupSelectViewProps) {
     searchRef.current?.focus()
   }, [state.open, state.confirming])
 
-  if (!state.open) return null
-
-  const confirmation = state.confirming?.confirmation
-  const emptyLabel = state.searchLabels === null
-    ? t('status.empty')
-    : state.options.length === 0 ? state.searchLabels.empty : state.searchLabels.noResults
-
-  const onKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>): void => {
+  const onKeyDown = useCallback((ev: React.KeyboardEvent<HTMLDivElement>): void => {
     // ArrowLeft/ArrowRight fall through on purpose: the search input keeps
     // its native caret movement.
     switch (ev.key) {
@@ -131,7 +116,17 @@ export function PopupSelectView({ popup, t }: PopupSelectViewProps) {
         return
       default:
     }
-  }
+  }, [popup, rows.length, state.active, state.status])
+  const acknowledgeRisk = useCallback((value: boolean) => { popup.acknowledge(value) }, [popup])
+  const cancelRisk = useCallback(() => { popup.cancelConfirmation() }, [popup])
+  const confirmRisk = useCallback(() => { void popup.confirm() }, [popup])
+
+  if (!state.open) return null
+
+  const confirmation = state.confirming?.confirmation
+  const emptyLabel = state.searchLabels === null
+    ? t('status.empty')
+    : state.options.length === 0 ? state.searchLabels.empty : state.searchLabels.noResults
 
   const renderOption = (option: SelectOption, index: number) => (
     <div
@@ -204,9 +199,9 @@ export function PopupSelectView({ popup, t }: PopupSelectViewProps) {
           closeLabel={t('close')}
           confirmLabel={confirmation.confirmLabel}
           acknowledged={state.acknowledged}
-          onAcknowledgedChange={(value) => { popup.acknowledge(value) }}
-          onCancel={() => { popup.cancelConfirmation() }}
-          onConfirm={() => { void popup.confirm() }}
+          onAcknowledgedChange={acknowledgeRisk}
+          onCancel={cancelRisk}
+          onConfirm={confirmRisk}
         />
       )}
     </>

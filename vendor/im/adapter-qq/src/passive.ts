@@ -159,6 +159,24 @@ export class PassiveManager {
   }
 
   /**
+   * Why an active send is the only option for one referrer, in the words a refusal of that send is reported with.
+   *
+   * A publication without a passive ticket is a 主动 message, which the platform accepts only where the chat grants that
+   * permission. What an operator needs from the refusal is the reason the reply had to be active at all: it answers no
+   * inbound event, the event's window has closed, or its reply budget is spent.
+   *
+   * @param referrer - the decoded referrer of the event being answered, or `undefined` when the target carries none.
+   * @returns the sentence naming that reason.
+   */
+  explain(referrer: QQReferrer | undefined): string {
+    if (!referrer || !passiveKey(referrer)) return 'this reply answers no inbound event'
+    const window = referrer.chatType === 'group' ? 'five-minute / five-reply' : '60-minute / four-reply'
+    if (this.now() >= this.until(referrer)) return `the ${window} window of the event being answered is spent`
+ // The window is open and the id is there, so only the budget can be what is gone (`claim` answers a ticket otherwise).
+    return `the ${window} budget of the event being answered is spent`
+  }
+
+  /**
  * Book the next passive reply of one referrer, or answer that the adapter must publish actively.
  *
  * The first call of a window books `seqBase`, the next one `seqBase + 1`, and so on, so the sequence is never
@@ -282,6 +300,7 @@ export class PassiveManager {
  * @returns the referrer, or `undefined` when there is none or it belongs to another chat.
  */
 export function referrerOf(target: Target): QQReferrer | undefined {
+  if (target.chat.type !== 'group' && target.chat.type !== 'direct') return undefined
   const referrer = readQQReferrer(target.referrer)
   if (!referrer) return undefined
   return referrer.chatId === target.chat.id ? referrer : undefined

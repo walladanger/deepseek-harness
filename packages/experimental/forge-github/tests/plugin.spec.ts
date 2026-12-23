@@ -144,8 +144,9 @@ describe('forge-github plugin', () => {
 
     expect(context.forge.repositoryFromRemote('https://github.com/octo/demo.git')).toMatchObject({ forge: 'github', host: 'github.com' })
     expect(context.forge.changeRequestFromUrl('https://code.example.test/octo/demo/pull/1')).toBeUndefined()
-    expect(warned.mock.calls.map((call): unknown => call[0]))
-      .toContainEqual(new Error('forge: host "code.example.test" is already served by the "gitlab" provider'))
+    expect(warned.mock.calls.map((call): unknown => call[0]).some(value => value instanceof AggregateError
+      && value.errors.some(member => member instanceof Error
+        && member.message === 'forge: host "code.example.test" is already served by the "gitlab" provider'))).toBe(true)
   })
 
   it('keeps its own instance off the generated Settings pages', async () => {
@@ -153,6 +154,17 @@ describe('forge-github plugin', () => {
       await context.plugin(ForgeService)
       return context.plugin(ForgeGitHub, {})
     })
+  })
+
+  it('reports tool-missing on every platform when no file has the name of a bare ghCommand', async () => {
+    const context = await forge()
+    await context.plugin(ForgeGitHub, { ghCommand: 'dsh-forge-github-spec-absent-gh' })
+    const signal = new AbortController().signal
+    const missing = 'gh was not found: dsh-forge-github-spec-absent-gh'
+
+    await expect(context.forge.readiness({ forge: 'github', host: 'github.com' }, signal))
+      .resolves.toEqual({ state: 'tool-missing', message: missing, signIn: null })
+    await expect(context.forge.countForViewer('github', 'github.com', signal)).resolves.toEqual({ code: 'tool-missing', message: missing })
   })
 
   it('does not apply timer limits to the output byte budget', async () => {
@@ -181,8 +193,8 @@ describe.skipIf(process.platform === 'win32')('forge-github plugin status querie
   })
 
   /**
-   * A `gh` that appends the pull request numbers of each query to a log and answers `node` for each; a query that
-   * names pull request `hangOn` never answers.
+   * A `gh` that appends the pull request numbers of each query, read from standard input, to a log and answers `node`
+   * for each; a query that names pull request `hangOn` never answers.
    */
   async function recordingGh(
     node: Record<string, unknown>, hangOn?: number,
@@ -193,7 +205,7 @@ describe.skipIf(process.platform === 'win32')('forge-github plugin status querie
     const log = join(root, 'queries.log')
     await writeFile(command, [
       '#!/bin/sh',
-      'numbers=$(printf "%s" "$*" | grep -o "pullRequest(number: [0-9]*)" | grep -o "[0-9]*" | tr "\\n" " ")',
+      'numbers=$(grep -o "pullRequest(number: [0-9]*)" | grep -o "[0-9]*" | tr "\\n" " ")',
       `printf "%s\\n" "$numbers" >> ${JSON.stringify(log)}`,
       ...hangOn === undefined ? [] : [`case " $numbers" in *" ${hangOn} "*) exec sleep 60;; esac`],
       'fields=""; index=0',

@@ -10,6 +10,7 @@ import { SessionAlreadyExistsError, SessionAlreadyOwnedError, SessionFormatUnsup
   SessionPersistenceCorruptionError, SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { z } from 'zod'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { SessionWriteLease } from '../src/lease.ts'
 import { SqliteSessionPersistence } from '../src/persistence.ts'
 import * as plugin from '../src/index.ts'
@@ -56,7 +57,7 @@ it('preserves seeded history and SQLite storage across provider replacement', as
   const createChild = async () => {
     const writer = await storage.create({ ...header('child'), isSeeded: true }, { inheritedEventCount: request.endSeq,
       parentSource: { sessionId: request.sourceId, endSeq: request.endSeq,
-        events: [event(0), { type: 'session/end-seed', seq: SessionSeq(1), time: 0, data: { inherited: true } }] } })
+        continuation: [{ type: 'session/end-seed', seq: SessionSeq(1), time: 0, data: { inherited: true } }] } })
     await writer.close()
   }
   await createChild()
@@ -359,7 +360,7 @@ it('refuses a fork when another creator commits the child after its initial meta
   })
   const options = { inheritedEventCount: SessionLogOffset(2), parentSource: {
     sessionId: parent.id, endSeq: SessionLogOffset(2),
-    events: [event(0), event(1), { type: 'session/end-seed', seq: SessionSeq(2), time: 0, data: { inherited: true } } satisfies SessionEvent],
+    continuation: [{ type: 'session/end-seed', seq: SessionSeq(2), time: 0, data: { inherited: true } } satisfies SessionEvent],
   } }
   const creation = logs.create({ ...header('child'), isSeeded: true }, options)
   const settled = creation.then(() => undefined, (error: unknown) => error)
@@ -649,12 +650,13 @@ it('refuses a missing parent Session row before appending and preserves the comm
 
 it('reports listener failures and joins successful consumer teardown through the owning scope', async () => {
   const { logs } = await raw()
-  const { SessionStore } = await import('@deepseek-ai/dsh-session')
+  const { SessionStore } = await import('@deepseek-ai/dsh-session-store')
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
   logs.install(ctx)
-  const session = ctx.sessions.create(header().id)
+  const session = await createLiveSession(ctx, { id: header().id })
   const writer = await logs.create(session.header)
   const error = vi.spyOn(ctx.logger, 'error').mockImplementation(() => {})
   const receive = vi.spyOn(writer, 'receive').mockRejectedValueOnce(new Error('event admission refused'))
@@ -885,7 +887,8 @@ it('forks an earlier ancestor prefix and refuses invalid ancestry during cut sel
 
 it('ignores events from a Session without a persistence writer', async () => {
   const { ctx, storage } = await fixture()
-  const session = ctx.sessions.create(header().id)
+  await ctx.plugin(MemorySessionDataService)
+  const session = await createLiveSession(ctx, { id: header().id })
   session.append('turn/start', { turn: 1 })
   await storage.flush()
   expect(await storage.stat(session.id)).toBeUndefined()

@@ -1,19 +1,8 @@
 /**
- * Remote access policy deciding what one share reader may call on this owner Host.
- *
- * The Gateway decides every call that speaks for a `share-viewer` Peer, and every Session notification it
- * forwards to one, from the bindings this policy lists; the Session and Workspace controllers filter list
- * results through the same bindings, and every reader page opens with the snapshot computed from them. A
- * served reader holds the global read role, read roles on the shared Session and on the forks it created
- * through the same share, and the Workspace role on each Workspace holding one of those Sessions; it holds
- * nothing while the share does not serve it. Attachment upload rides the read role, so every Session the
- * reader can see is a Session it may attach files to. Conditions on the fork and write roles, and the
- * policy's `explain`, give the refusal codes the reader page already classifies.
- *
- * Every rule reads in-memory share state synchronously. Work that needs an await (Relay refresh,
- * activating a cold Session, fork identity and replay) stays in the viewer reader before dispatch, which
- * reads the same write rules through {@link readerWriteRefusal}.
- *
+ * Derives reader permissions synchronously from live share state. A suspended grant permits nothing.
+ * Session read access includes uploads. Keep asynchronous checks in the reader before dispatch and share
+ * refusal rules with the Gateway.
+ * @see [Session tiers](../../README.md#session-tiers)
  * @module @deepseek-ai/dsh-experimental-liveshare/src/host/viewer-access-policy
  */
 
@@ -43,7 +32,7 @@ import { VIEWER_READ_ONLY_CODE } from '../viewer-channel.ts'
 import type { ForkRecord, ForkRegistry } from './fork-registry.ts'
 import { isExpired, type ForkShareState, type ViewerSessionMode } from './fork-policy.ts'
 import type { ViewerPluginAccess } from '../share-api-types.ts'
-import type { ShareablePluginCatalog, ViewerPluginPolicy } from './viewer-capability-types.ts'
+import type { ShareableEndpointOffer, ViewerPluginPolicy } from './viewer-capability-types.ts'
 import type { ShareViewerPrincipal } from './viewer-principal.ts'
 
 /** The two write actions a reader may take on a Session. */
@@ -80,13 +69,16 @@ export interface ViewerAccessFacts {
    */
   readonly workspaces: () => readonly Pick<Workspace, 'id' | 'sessionIds'>[]
   /**
-   * The endpoints plugins currently offer for share viewers, grouped by declaring plugin.
+   * The endpoints installed plugins currently offer for share viewers, grouped by registering plugin.
    *
-   * Read on every binding computation and never captured, so a declaration and its disposal decide the
-   * reader's next call. This is an offer, not a grant: the share's own selection decides what it exposes.
-   * @returns The declared endpoints, empty when no plugin declares any.
+   * Read on every binding computation of a share that exposes plugin methods and never captured, so a
+   * registration and its withdrawal decide the reader's next call. It answers from memory without reading
+   * the disk, because every decision, every `allows()` filter, and every forwarded event computes bindings
+   * ([design history](../../../../../.agents/notes/archived/architecture/2026-11-28-liveshare-viewer-offer-read-path.md)).
+   * This is an offer, not a grant: the share's own selection decides what it exposes.
+   * @returns The offered endpoints, empty while no plugin offers any.
    */
-  readonly offeredPlugins: () => readonly ShareablePluginCatalog[]
+  readonly offeredEndpoints: () => readonly ShareableEndpointOffer[]
 }
 
 /** What a condition on a Session binding receives. */
@@ -103,10 +95,10 @@ const VIEWER_GLOBAL_ROLE: RemoteAccessRole<'global'> = {
     'commands/list',
     'llm/listConfigurableProviders',
     'llm/listProviders',
-    'session/canOpenWorkspacePath',
+    'desktopFiles/canOpen',
     'session/control',
     'session/list',
-    'session/modelCatalog',
+    'models/catalog',
     'pluginEvents/follow',
     'productAnalytics/enabled',
     'productAnalytics/report',
@@ -133,6 +125,7 @@ const VIEWER_SESSION_READ_ROLE: RemoteAccessRole<'session'> = {
   name: 'liveshare:viewer-session-read',
   resource: 'session',
   actions: [
+    'agentPresets/label',
     'commands/list',
     'fileReferences/list',
     'fileUploads/upload',
@@ -153,7 +146,6 @@ const VIEWER_SESSION_READ_ROLE: RemoteAccessRole<'session'> = {
     'session/observeEvent',
     'session/observeProjections',
     'session/observeState',
-    'session/page',
     'session/projections',
     'session/state',
     'sessionReferenceResolver/candidates',
@@ -248,22 +240,21 @@ assertSameViewerActions(
 /**
  * The methods one share may expose: offered by an installed plugin and granted by the owner.
  *
- * A global `all` grants every offered method; `none` grants none; `custom` exposes an endpoint only
- * when its plugin policy names it. Withdrawing either the plugin or the offered method withdraws
- * access on the next decision, and an endpoint no longer offered grants nothing even if the stored
- * selection still names it.
+ * A global `all` grants every offered method; `custom` exposes an endpoint only when its plugin policy
+ * names it. A share whose switch is `none` exposes nothing and never reaches this function. Withdrawing
+ * either the plugin or the offered method withdraws access on the next decision, and an endpoint no
+ * longer offered grants nothing even if the stored selection still names it.
  * @param offered - Methods installed plugins currently offer, grouped by plugin.
  * @param access - Global switch over every offered method.
  * @param policies - Per-plugin policies this share carries.
  * @returns The actions this share may expose, in a stable order.
  */
 function exposedEndpoints(
-  offered: readonly ShareablePluginCatalog[],
-  access: ViewerPluginAccess,
+  offered: readonly ShareableEndpointOffer[],
+  access: Exclude<ViewerPluginAccess, 'none'>,
   policies: readonly ViewerPluginPolicy[],
 ): RemoteAccessEndpoint[] {
   if (access === 'all') return offered.flatMap(group => [...group.endpoints] as RemoteAccessEndpoint[]).sort()
-  if (access === 'none') return []
   const offeredByPlugin = new Map(offered.map(group => [group.plugin, group.endpoints]))
   const exposed = new Set<RemoteAccessEndpoint>()
   for (const policy of policies) {
@@ -531,12 +522,12 @@ export function createViewerAccessPolicy(facts: ViewerAccessFacts): RemoteAccess
       }
       // Exposed endpoints ride the resources the reader can already see, and they are appended after
       // every binding above, so a share that exposes none keeps its previous binding order byte for byte.
-      // Both sides are read here, on every computation: the platform catalog and this share's own
+      // Both sides are read here, on every computation: the platform offer and this share's own
       // policies, so either withdrawing a name decides the reader's next call while a snapshot recomputes.
-      const offered = facts.offeredPlugins()
+      // A share that exposes no plugin method does not read the offer at all.
       const access = share.viewerPluginAccess ?? 'none'
       const selected = share.viewerPlugins ?? []
-      const exposed = exposedEndpoints(offered, access, selected)
+      const exposed = access === 'none' ? [] : exposedEndpoints(facts.offeredEndpoints(), access, selected)
       if (exposed.length > 0) {
         bindings.push(
           { role: declarationRole('liveshare:viewer-method-global', 'global', exposed), resource: { kind: 'global' } },

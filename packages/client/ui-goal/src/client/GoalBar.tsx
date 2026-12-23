@@ -1,12 +1,7 @@
 /**
- * GoalBar: the goal indicator docked above the message composer (input dock
- * strip). A present goal shows a goal glyph, a phase label, the truncated
- * objective, and icon actions — edit (inline form in the same strip), clear,
- * then pause when armed (disabled until activation is known) or resume when
- * active-disarmed, paused, or blocked.
- * Goal creation lives on the `/goal` command, not here: loading (undefined), no goal
- * (null), and complete goals render nothing. Durable state arrives as the projected whole snapshot;
- * process-local activation arrives through the injected activation hook.
+ * Shows unfinished goals from the Session projection. Wait for live activation state before enabling
+ * pause. Creation belongs to the optional /goal command.
+ * @see [Use this package](../../README.md#use-this-package)
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -83,6 +78,9 @@ export function GoalBar({ goal, activation, onEdit, onPause, onResume, onClear, 
     if (result?.ok) setClearedGoalId(clearedId)
   }, [onClear, runAction])
 
+  const saveEdit = useCallback((): void => { void handleEdit() }, [handleEdit])
+  const cancelEdit = useCallback((): void => { setEditing(false) }, [])
+
   // Loading, absent, and complete goals have no strip at all.
   if (goal === undefined || goal === null || goal.phase === 'complete' || goal.id === clearedGoalId) return null
 
@@ -94,8 +92,8 @@ export function GoalBar({ goal, activation, onEdit, onPause, onResume, onClear, 
             value={draft}
             label={t('objective.aria')}
             onChange={setDraft}
-            onSave={() => { void handleEdit() }}
-            onCancel={() => { setEditing(false) }}
+            onSave={saveEdit}
+            onCancel={cancelEdit}
           />
           {actionError !== null && <span className={css.error} role="alert">{actionError}</span>}
           <div className={css.actions}>

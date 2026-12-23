@@ -602,7 +602,7 @@ describe('feature mount and disposal', () => {
     const feature = await runtime.mount({
       inject: ['slots', 'layout'],
       apply: (ctx: typeof runtime.ctx) => {
-        ctx.provide('feature-service', { ok: true })
+        ctx.provide('featureService', { ok: true })
         ctx.slots.register({
           name: 'trt.rows',
           id: 'row-1',
@@ -613,22 +613,22 @@ describe('feature mount and disposal', () => {
     })
     const view = runtime.renderRoot()
     expect(view.getByTestId('row')).toBeTruthy()
-    expect(runtime.ctx.get('feature-service')).toEqual({ ok: true })
+    expect(runtime.ctx.get('featureService')).toEqual({ ok: true })
     expect(runtime.slots.entries('trt.rows')).toHaveLength(1)
 
     await feature.dispose()
     await feature.dispose() // idempotent
     expect(runtime.slots.entries('trt.rows')).toHaveLength(0)
     expect(runtime.slots.spec('trt.rows.hole')).toBeUndefined()
-    expect(runtime.ctx.get('feature-service')).toBeUndefined()
+    expect(runtime.ctx.get('featureService')).toBeUndefined()
     expect(view.queryByTestId('row')).toBeNull()
     await runtime.dispose()
   })
 
   it('mount fails loud on missing services instead of suspending forever', async () => {
     const runtime = await runtimeWithFrame()
-    await expect(runtime.mount({ inject: ['slots', 'absent-service'], apply: () => {} }))
-      .rejects.toThrow(/missing service\(s\) absent-service/)
+    await expect(runtime.mount({ inject: ['slots', 'absentService'], apply: () => {} }))
+      .rejects.toThrow(/missing service\(s\) absentService/)
     await runtime.dispose()
   })
 
@@ -757,6 +757,7 @@ describe('fixture session face', () => {
       attachmentId: brandString<AttachmentId>('att-1'), mediaType: 'image/png', bytes: 1, width: 1, height: 1,
     })).toThrow(/readAttachment is not stubbed/)
     expect(() => bare.updateQueue()).toThrow(/updateQueue is not stubbed/)
+    expect(() => bare.resumeQueue()).toThrow(/resumeQueue is not stubbed/)
     expect(() => bare.cancel()).toThrow(/cancel is not stubbed/)
     expect(() => bare.command()).toThrow(/command is not stubbed/)
     expect(() => bare.loadOlder()).toThrow(/loadOlder is not stubbed/)
@@ -914,6 +915,24 @@ describe('workspaces action face', () => {
     expect(ws.list.getSnapshot().archivedSessionIds).toEqual(['s1'])
     await ws.unarchiveSession('s1' as SessionId)
     expect(ws.list.getSnapshot().archivedSessionIds).toEqual(['s1'])
+    await runtime.dispose()
+  })
+
+  it('archives a Workspace\'s unarchived Sessions by default and honors a stub', async () => {
+    const runtime = await SlotTestRuntime.create()
+    const ws = runtime.workspaces
+    await ws.update((draft) => {
+      draft.items = [{ workspaceId: 'w1', path: '/w1', title: 'w1', sessionIds: ['a', 'b', 'c'], createdAt: '0', updatedAt: '0' }] as never
+      draft.archivedSessionIds = ['b'] as never
+      draft.pinnedSessionIds = ['a', 'z'] as never
+    })
+    await expect(ws.archiveAllSessions('w1' as WorkspaceId)).resolves.toEqual(['a', 'c'])
+    expect(ws.list.getSnapshot().archivedSessionIds).toEqual(['b', 'a', 'c'])
+    expect(ws.list.getSnapshot().pinnedSessionIds).toEqual(['z'])
+    await expect(ws.archiveAllSessions('missing' as WorkspaceId)).resolves.toEqual([])
+    ws.stub('archiveAllSessions', () => Promise.resolve(['x' as SessionId]))
+    await expect(ws.archiveAllSessions('w1' as WorkspaceId)).resolves.toEqual(['x'])
+    expect(ws.calls.map(c => c.method)).toEqual(['archiveAllSessions', 'archiveAllSessions', 'archiveAllSessions'])
     await runtime.dispose()
   })
 })

@@ -18,7 +18,7 @@ export const LIVESHARE_VIEWER_GLOBAL = '__DSH_LIVESHARE_VIEWER__'
 /** One unary Host RPC the viewer asks the owner to perform. */
 export interface ViewerCallRequest {
   readonly op: 'call'
-  /** Absolute Connection channel path the client posted to, such as `/api/session/page`. */
+  /** Absolute Connection channel path the client posted to, such as `/api/session/events`. */
   readonly path: string
   /** Client request envelope the owner's gateway dispatch reads. */
   readonly body: unknown
@@ -89,6 +89,79 @@ export interface ViewerAnswer {
   readonly body: unknown
 }
 
+/**
+ * Connection endpoint a viewer page reads one local image of a visible Session through.
+ *
+ * It is not a Remote endpoint: the owner's viewer reader answers it itself, before the Gateway, and
+ * serves only an image file that a visible Session's assistant messages reference with Markdown image
+ * syntax. The page calls it as `/api/liveshareViewer/image` with a {@link ViewerImageRequest} payload.
+ */
+export const VIEWER_IMAGE_ENDPOINT = 'liveshareViewer/image'
+
+/** Payload of one {@link VIEWER_IMAGE_ENDPOINT} call. */
+export interface ViewerImageRequest {
+  /** Absolute file path, as the page's file route names it. */
+  readonly path: string
+}
+
+/** Why the owner refuses one {@link VIEWER_IMAGE_ENDPOINT} call. */
+export type ViewerImageRefusalCode =
+  /** The payload names no absolute path. */
+  | 'liveshare/image-invalid'
+  /** No assistant message of a Session the reader can see references the path as an image. */
+  | 'liveshare/image-not-referenced'
+  /** The referenced file does not exist or is not a regular file. */
+  | 'liveshare/image-not-found'
+  /** The file's leading bytes are not a supported raster image format. */
+  | 'liveshare/image-unsupported'
+  /** The file exceeds the owner's image byte limit. */
+  | 'liveshare/image-too-large'
+  /** This owner composes no Session query, filesystem, or attachment service to serve the read. */
+  | 'liveshare/image-unavailable'
+
+/**
+ * Connection endpoints a viewer page opens, fills, finishes, or discards one prompt image or file
+ * upload through. They are Connection calls the owner's viewer reader answers itself, not Remote
+ * endpoints: it accepts only a Session the share serves this reader. The page opens an upload to
+ * receive a server-minted id, sends ordered base64 chunks carrying that id and their byte offset,
+ * completes it to read the stored upload value, and aborts it when the page cancels the upload.
+ */
+export const VIEWER_UPLOAD_OPEN_ENDPOINT = 'liveshareViewer/uploadOpen'
+
+/** Connection endpoint a viewer page appends one base64 chunk through. */
+export const VIEWER_UPLOAD_CHUNK_ENDPOINT = 'liveshareViewer/uploadChunk'
+
+/** Connection endpoint a viewer page completes an upload through. */
+export const VIEWER_UPLOAD_COMPLETE_ENDPOINT = 'liveshareViewer/uploadComplete'
+
+/** Connection endpoint a viewer page discards one unfinished upload through. */
+export const VIEWER_UPLOAD_ABORT_ENDPOINT = 'liveshareViewer/uploadAbort'
+
+/** Payload of one {@link VIEWER_UPLOAD_OPEN_ENDPOINT} call. */
+export interface ViewerUploadOpenRequest {
+  /** Session receiving the staged upload; must be visible to the reader. */
+  readonly sessionId: string
+  /** Declared prompt image media type; absent for a verbatim file upload. */
+  readonly mediaType?: string
+  /** Optional display name the owner sanitizes. */
+  readonly name?: string
+}
+
+/** Payload of one {@link VIEWER_UPLOAD_CHUNK_ENDPOINT} call. */
+export interface ViewerUploadChunk {
+  /** Server-minted identity returned when the upload opened. */
+  readonly uploadId: string
+  /** Byte offset at which this chunk starts. */
+  readonly offset: number
+  /** Canonical base64 bytes of this chunk. */
+  readonly data: string
+}
+
+/** Payload of one {@link VIEWER_UPLOAD_COMPLETE_ENDPOINT} or {@link VIEWER_UPLOAD_ABORT_ENDPOINT} call. */
+export interface ViewerUploadId {
+  /** Server-minted identity of the upload. */
+  readonly uploadId: string
+}
 /**
  * Refusal code for an endpoint a share reader may not call: the reason the `share-viewer` remote access
  * policy gives, and the code of the reader's own refusal of a stream another identity opened.

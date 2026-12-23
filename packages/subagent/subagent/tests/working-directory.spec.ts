@@ -30,7 +30,7 @@ async function fixture() {
     await rm(root, { recursive: true, force: true })
   })
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'sessions') })
   await ctx.plugin(TestSessionQuery)
   await mountWorkingDirectoryFixture(ctx)
@@ -94,7 +94,7 @@ describe('subagent working directories', () => {
     const create = ctx.agents.create.bind(ctx.agents)
     const creation = vi.spyOn(ctx.agents, 'create').mockImplementation(options => create({
       ...options,
-      setup: (childCtx, child) => options.setup?.(childCtx.isolate('workingDirectory'), child),
+      setup: (childCtx, child) => options?.setup?.(childCtx.isolate('workingDirectory'), child),
     }))
     try {
       await expect(ctx.subagents.startActivation({

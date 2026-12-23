@@ -106,12 +106,8 @@ export const Config: z<Config> = z.object({
 })
 
 /**
- * Model-facing wording from the provider's conversation-history descriptor
- * ({@link SubagentProvider.inheritsParentContext}).
- * A fresh child needs a standalone prompt; a forked child already sees the
- * conversation's completed turns — telling the model to restate everything
- * (or, worse, that the child "does not see this conversation") would be false
- * for a fork.
+ * A fresh child needs a standalone prompt. A fork already sees completed conversation turns. Derive
+ * instructions from the provider's history setting.
  * @param inheritsConversation - whether the child's conversation is seeded
  *   with the parent's completed turns; this says nothing about tool, service,
  *   scope, or authority inheritance.
@@ -217,6 +213,7 @@ export function apply(ctx: Context, config: Config): void {
     const providerSource = config.modelDiscovery === true ? ' Use a provider id listed by `list_subagent_models`.' : ''
     const definition = defineTool({
       name: toolName,
+      host: 'independent',
       guidance: {
         section: DELEGATION_SECTION,
         order: 'TOOL_SUBAGENT',
@@ -225,7 +222,7 @@ export function apply(ctx: Context, config: Config): void {
       },
       description: wording.description
         + ' This tool starts an independently managed subagent and immediately returns its name. If you are still online when it finishes, the runtime automatically delivers its completion notice. The notice includes the final answer unless the child sent you a message just before finishing.'
-        + (subagentProvider.prepareContinuable !== undefined
+        + (subagentProvider.continuable === true
           ? ' Use `send_message` to steer it while running or continue its conversation after it finishes.'
           : ' This backend does not accept follow-up messages.')
         + (modelSelectionEnabled && subagentProvider.inheritsParentContext
@@ -315,7 +312,7 @@ export function apply(ctx: Context, config: Config): void {
           modelSelectionPolicy,
           parentOptions,
         )
-        if (subagentProvider.prepareContinuable === undefined && requiresRoutePreflight) {
+        if (subagentProvider.continuable !== true && requiresRoutePreflight) {
           const llm = ctx.get('llm')
           if (llm === undefined) {
             throw new ToolContextUnavailableError('cannot resolve the selected child LLM route because the `llm` service is unavailable')

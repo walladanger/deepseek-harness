@@ -5,8 +5,9 @@
  */
 import { brandString, type Branded } from '@deepseek-ai/dsh-brand'
 import type {
-  Bot, ButtonEvent, ChatRef, CheckEvent, Element, Fragment, InboundMessage, MembersPage, MessageHandle,
-  MessageStream, RenderReport, SelectEvent, SendOptions, StreamOptions, UserRef,
+  Bot, ButtonEvent, ChatRef, CheckEvent, ContentDirectives, Element, Fragment, InboundMessage, MembersPage,
+  MessageHandle, MessageStream, RenderReport, SelectEvent, SendOptions, SendResult, StreamOptions, StreamStrategy,
+  UserRef,
 } from '@deepseek-ai/cordis-plugin-im-core'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
@@ -16,7 +17,7 @@ import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
 // ---------------------------------------------------------------------------------------------------------------
 // Identities
 
-/** Operator-configured admission source id. */
+/** Id of an admission rule a plugin provides through {@link ImSources}. */
 export type ImSourceId = Branded<'ImSourceId'>
 /** Global chat identity: `${botId}|${chat.id}`. */
 export type ImChatKey = Branded<'ImChatKey'>
@@ -24,8 +25,8 @@ export type ImChatKey = Branded<'ImChatKey'>
 export type ImMessageKey = Branded<'ImMessageKey'>
 
 /**
- * Brand a configured source id, so an operator-configured `sources[].id` becomes the value `ImChat.source` carries.
- * @param value - the configured source id.
+ * Brand a source id, so the `id` of a provided admission rule becomes the value `ImChat.source` carries.
+ * @param value - the source id.
  * @returns the same text, branded as an {@link ImSourceId}.
  */
 export function ImSourceId(value: string): ImSourceId { return brandString<ImSourceId>(value) }
@@ -61,12 +62,16 @@ export function splitKey(key: ImChatKey | ImMessageKey): { bot: string; id: stri
 
 /** One admitted chat: its global key, the bot that serves it, the adapter's chat ref and the rule that admitted it. */
 export interface ImChat {
-  key: ImChatKey
+  readonly key: ImChatKey
   /** Bot id owning the chat. */
-  bot: string
-  ref: ChatRef
+  readonly bot: string
+  readonly ref: ChatRef
+  /** Parent chat key when `ref.type === 'thread'`. */
+  readonly parent?: ImChatKey
+  /** Root message key in the parent chat when `ref.type === 'thread'`. */
+  readonly rootMessage?: ImMessageKey
   /** The admitting source (first matching rule). */
-  source: ImSourceId
+  readonly source: ImSourceId
 }
 
 /**
@@ -81,7 +86,6 @@ export interface ImMessage {
   /** Per chat, monotonic, assigned at store time (inbound and own outbound). */
   seq: number
   chat: ImChat
-  thread?: { id: string; root?: string }
   sender: UserRef & { self: boolean }
   content: Element<'message'>
   /** `toText(content)`, mentions rendered as `@name`. */
@@ -96,7 +100,7 @@ export interface ImMessage {
   via: 'platform' | 'self'
   /**
    * Adapter-private reply context of the platform event that delivered this message (`InboundMessage.referrer`): the
-   * passive-reply key of a QQ event, the thread placement of a Lark event. The IM host never inspects it — it is stored
+   * passive-reply key of a QQ event or adapter-specific reply state. The IM host never inspects it — it is stored
    * as-is (JSON) and handed back as `Target.referrer` when a publication answers this message.
    */
   referrer?: unknown
@@ -122,11 +126,10 @@ export interface ImMessageEvent {
   readonly source: ImSourceConfig
   readonly bot: Bot
   /**
-   * Send into the chat quoting this message (and in its thread, if any); its adapter referrer rides on the target.
+   * Send into the chat quoting this message; its adapter referrer rides on the target.
    * `quote` is attached only while this message remains stored in `im_messages`: if `maxRecords` or `retentionMs`
-   * removed it, the reply still publishes into the same chat (and thread) without a quote instead of failing.
-   * The publication carries no session, so the chat's admission is its only gate (`sources[].writable` governs the
-   * publications a session claims).
+   * removed it, the reply still publishes into the same chat without a quote instead of failing.
+   * The publication carries no session, so the chat's admission is its only gate.
    */
   reply(content: Fragment, options?: ImSendOptions): Promise<ImSendResult>
   /** Send into the same chat without quote, under the same gates as {@link reply}. */
@@ -215,6 +218,31 @@ export interface ImReactionEvent {
   readonly id?: string
 }
 
+/** Kind of access a session asks for when resolving a target chat through {@link ImApi.resolveChat}. */
+export type ImChatAccessKind = 'read' | 'write' | 'output'
+
+/** Caller purpose passed to {@link ImApi.resolveChat} (the tool name, `'output'`, or a plugin-defined tag). */
+export type ImChatAccessPurpose =
+  | 'im_read'
+  | 'im_history'
+  | 'im_members'
+  | 'im_read_image'
+  | 'im_read_file'
+  | 'im_send'
+  | 'im_reply'
+  | 'im_send_file'
+  | 'output'
+  | (string & {})
+
+/** Input of `ctx.im.resolveChat` and the `im/resolve-chat` waterfall. */
+export interface ImResolveChatRequest {
+  readonly session: ImSessionRecord
+  readonly kind: ImChatAccessKind
+  readonly purpose: ImChatAccessPurpose
+  readonly requested?: string
+  readonly trigger?: ImMessage
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Events {
     /**
@@ -225,19 +253,44 @@ declare module '@deepseek-ai/cordis' {
      */
     'im/message'(event: ImMessageEvent, next: () => Promise<ImOutcome>): Promise<ImOutcome>
     /**
+     * Resolve the target chat of a session's tool call or output turn: listeners may relax, tighten, deny (throwing
+     * `ImError('access')`), or redirect the target chat, or call `next()` to fall back to the default boundary.
+     * @param request - the session, access kind, purpose, optional requested chat and turn trigger.
+     * @param next - the rest of the waterfall.
+     * @mode waterfall
+     */
+    'im/resolve-chat'(request: ImResolveChatRequest, next: () => Promise<ImChat>): Promise<ImChat>
+    /**
      * A message was stored: an admitted inbound message or an own outbound publication.
      * @param message - the stored record with its per-chat sequence number.
      * @mode emit
      */
     'im/stored'(message: ImMessage): void
     /**
-     * One `ctx.im.send` publication is about to be dispatched (grants already checked): listeners may replace
-     * `outgoing.content` or set `outgoing.drop`, then call `next()`. Not run for streams or for replayed operations.
-     * @param outgoing - the mutable draft: chat, caller options, the caller's original content and the current content.
-     * @param next - the rest of the waterfall.
+     * Pre-parse markdown publication around-waterfall (`ctx.im.sendMarkdown`): listeners may inspect or rewrite
+     * `context.text` before markdown parsing, intercept/drop by returning an `ImSendResult` without calling `next()`,
+     * or observe the settled `ImSendResult` after `await next()`. Not run for replayed `operationId`s.
+     * @param context - target chat, chat metadata, original and mutable markdown text, and caller options.
+     * @param next - parses `context.text` and dispatches the resulting element tree through `im/publish`.
      * @mode waterfall
      */
-    'im/before-send'(outgoing: ImOutgoing, next: () => Promise<void>): Promise<void>
+    'im/send-markdown'(
+      context: ImSendMarkdownContext,
+      next: () => Promise<ImSendResult>,
+    ): Promise<ImSendResult>
+    /**
+     * Unified outbound element-tree around-waterfall for `ctx.im.send`, `ctx.im.sendMarkdown`, and `ctx.im.stream`
+     * (`update` and `close`): listeners see a normalized `<message>` with zero `<markdown>` nodes, may mutate
+     * `context.content` or `context.directives`, may intercept/drop without calling `next()`, or inspect the real
+     * publication result after `await next()`.
+     * @param context - target chat, chat metadata, options, normalized content, directives, finality, and stream handle.
+     * @param next - publishes (or queues, for intermediate stream frames) the content to the platform.
+     * @mode waterfall
+     */
+    'im/publish'(
+      context: ImPublishContext,
+      next: () => Promise<ImPublishResult>,
+    ): Promise<ImPublishResult>
     /**
      * A button of a published message was clicked, with the chat, sender and producing session.
      * @param event - the click, its message and the raw platform interaction.
@@ -293,7 +346,7 @@ declare module '@deepseek-ai/cordis' {
  * stored nor emitted. `writable` grants sessions the right to publish into the chat.
  */
 export interface ImSourceConfig {
-  /** Stable operator id (branded as {@link ImSourceId} on `ImChat.source`). */
+  /** Stable id the providing plugin chooses (branded as {@link ImSourceId} on `ImChat.source`). */
   id: string
   /** Bot id `lark:cli_xxx` | `qq:102106848` | `*`. */
   bot: string
@@ -305,15 +358,99 @@ export interface ImSourceConfig {
   writable: boolean
   /** `all` (default; history needs non-addressed messages) or only addressed messages. */
   store: 'all' | 'addressed'
+  /**
+   * The dispatcher session of this source's addressed, otherwise unhandled messages (key `im:dispatcher:<id>`).
+   * Absent, they are ignored.
+   */
+  dispatch?: ImSourceDispatch | undefined
 }
 
 /**
- * Deployment configuration of the IM host: the admission rules plus the limits the store, the send pipeline and the
- * `im_*` tools enforce. The schemastery value with the field defaults lives in `config.ts`.
+ * The dispatcher session of one source: one hosted session (key `im:dispatcher:<source id>`, owner `dispatcher`) that
+ * accesses every chat admitted by its active source through `im/resolve-chat` and reads every message with a chat
+ * header.
+ */
+export interface ImSourceDispatch {
+  /** Agent preset of the dispatcher session. */
+  agentPreset: string
+  /** Explicit model-provider route. */
+  provider: string
+  /** Model id on the configured provider route. */
+  model: string
+  /** Absolute working directory of the dispatcher session. */
+  cwd: string
+  /** Output renderer id (default `none`: only the agent's own IM tools publish). */
+  output: string
+  /** How a dispatched message reaches the agent (default `steer`). */
+  delivery: ImDeliveryMode
+  /**
+   * Global tools the dispatcher session keeps visible (the composition's `restrict`). The dispatcher answers chats
+   * that share one history, so its owner can withdraw tools that must not act for every chat at once.
+   */
+  restrict?: {
+    /** Global tool names that stay visible; everything else is removed. */
+    allow?: string[]
+    /** Global tool names removed from visibility. */
+    deny?: string[]
+  } | undefined
+  /** Guidance text rendered in the dispatcher prompt section (`im:dispatcher`, order 81) for this source's session. */
+  prompt: string
+}
+
+/** {@link ImSourceDispatch} as a plugin provides it: the fields with a schema default may be omitted. */
+export type ImSourceDispatchInput =
+  & Pick<ImSourceDispatch, 'agentPreset' | 'provider' | 'model' | 'cwd' | 'restrict'>
+  & Partial<Pick<ImSourceDispatch, 'output' | 'delivery' | 'prompt'>>
+
+/**
+ * An admission rule as a plugin provides it (`ctx.im.sources.provide`): {@link ImSourceConfig} whose fields with a
+ * schema default may be omitted; the host resolves it with the schema `SourceConfig`.
+ */
+export type ImSourceInput =
+  & Pick<ImSourceConfig, 'id' | 'bot' | 'chats' | 'users'>
+  & Partial<Pick<ImSourceConfig, 'writable' | 'store'>>
+  & { dispatch?: ImSourceDispatchInput | undefined }
+
+/**
+ * The admission rules of the host (`ctx.im.sources`): the rules plugins provide at run time, in the order they were
+ * provided. The first matching rule admits a chat; a chat no rule matches is neither stored nor emitted.
+ */
+export interface ImSources {
+  /**
+   * Add one admission rule until the returned function withdraws it. A rule's id is unique among the provided
+   * rules. Withdrawing it stops admitting its chats; messages it already admitted that are still pending stay
+   * pending until a rule with the same id is provided again or the start-up wait (`sourceWaitMs`) has passed.
+   * @param source - the rule; omitted fields take the schema defaults of `SourceConfig`.
+   * @returns the function that withdraws the rule; calling it again does nothing.
+   * @throws ImError `configuration` for an empty id or bot, a duplicate id, or a dispatcher with a relative `cwd`.
+   */
+  provide(source: ImSourceInput): () => void
+  /**
+   * Validate one rule as {@link ImSources.provide} would, without adding it, so a caller can refuse a rule before it
+   * stores anything; whether another rule already carries its id is not checked.
+   * @param source - the rule.
+   * @throws ImError `configuration` for an empty id or bot, or a dispatcher with a relative `cwd`.
+   */
+  check(source: ImSourceInput): void
+  /**
+   * The rule with one id.
+   * @param id - the source id.
+   * @returns the rule, or undefined when none carries that id.
+   */
+  get(id: string): ImSourceConfig | undefined
+  /**
+   * Every rule in admission order.
+   * @returns the provided rules, in the order they were provided.
+   */
+  list(): ImSourceConfig[]
+}
+
+/**
+ * Deployment configuration of the IM host: the limits the store, the send pipeline and the `im_*` tools enforce.
+ * Admission rules are not configured here; plugins provide them through `ctx.im.sources.provide`. The schemastery
+ * value with the field defaults lives in `config.ts`.
  */
 export interface ImConfig {
-  /** Ordered admission rules; the first match admits. Chats matched by no source are neither stored nor emitted. */
-  sources: ImSourceConfig[]
   /** Minimum age before settled records may expire, ms. */
   retentionMs: number
   /** Maximum retained message records per chat. */
@@ -329,6 +466,12 @@ export interface ImConfig {
    * recovery remain held (default 30 s).
    */
   compositionWarnMs: number
+  /**
+   * How long after start a pending message whose source is not registered stays pending, ms: plugins that provide
+   * sources start after the host, and a message they admitted before a restart waits for its rule instead of settling
+   * as `ignored`. Once the wait has passed, such a message settles as `ignored` with reason `source <id> removed`.
+   */
+  sourceWaitMs: number
   /** Inbound media admission: whether admitted images and files are downloaded for the model, and their bounds. */
   media: {
     /** Download admitted images and files so the model can read them; `false` keeps only their labels. */
@@ -377,49 +520,6 @@ export interface ImConfig {
      */
     fileDir: string
   }
-  /**
-   * Default dispatcher: the innermost `im/message` listener. Absent, a message no listener handled is ignored;
-   * present, every addressed message no listener handled reaches one shared hosted session (`im:dispatcher`).
-   */
-  defaultDispatch?: ImDispatcherConfig | undefined
-}
-
-/**
- * The default dispatcher of messages no other listener handled: one hosted session (key `im:dispatcher`, owner
- * `dispatcher`) that accumulates a binding per chat it hears and reads every message with a chat header.
- */
-export interface ImDispatcherConfig {
-  /** Agent preset of the dispatcher session. */
-  agentPreset: string
-  /** Explicit model-provider route. */
-  provider: string
-  /** Model id on the configured provider route. */
-  model: string
-  /** Absolute working directory of the dispatcher session. */
-  cwd: string
-  /** Output renderer id (default `none`: only the agent's own IM tools publish). */
-  output: string
-  /** How a dispatched message reaches the agent (default `steer`). */
-  delivery: ImDeliveryMode
-  /**
-   * Global tools the dispatcher session keeps visible (the composition's `restrict`). The dispatcher answers chats
-   * that share one history, so an operator can withdraw tools that must not act for every chat at once.
-   */
-  restrict?: {
-    /** Global tool names that stay visible; everything else is removed. */
-    allow?: string[]
-    /** Global tool names removed from visibility. */
-    deny?: string[]
-  } | undefined
-  /** The prompt section rendered for the dispatcher session only. */
-  prompt: {
-    /** Unique section name in the system prompt (default `im:dispatcher`). */
-    name: string
-    /** Position among the sections (default 81, right after `tool:im`). */
-    order: number
-    /** Guidance text of the dispatcher session. */
-    text: string
-  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -434,16 +534,6 @@ export interface ImComposition {
   restrict?: ToolRestriction
 }
 
-/** What one hosted session may do in one chat: publish into it, and whether the chat is its default (home) chat. */
-export interface ImBinding {
-  chat: ImChatKey
-  writable: boolean
-  /** The chat output renderers and tools without an explicit chat use. */
-  home?: boolean
-  /** Confine the session to one thread of the chat. */
-  thread?: string
-}
-
 /** What an owner asks for when it opens a hosted session; `ensure` creates it or refreshes the live record. */
 export interface ImSessionSpec {
   /** Owner-defined stable key (`conversation:<chatKey>`, `task:<id>`, `oneshot:<msgKey>`); one live session per key. */
@@ -451,10 +541,11 @@ export interface ImSessionSpec {
   /** Plugin name, for diagnostics and guards. */
   owner: string
   composition: ImComposition
-  bindings: ImBinding[]
+  /** Default target chat of this hosted session. */
+  chat?: ImChatKey
   /** Output renderer id; default `none`. */
   output?: string
-  /** Parent session (tasks and child sessions); grants inheritance and root lookup. */
+  /** Optional parent hosted session id (lineage metadata only — never inherits chat permissions). */
   parent?: SessionId
   /** Dispose the agent after its first idle (one-shot). */
   ephemeral?: boolean
@@ -484,7 +575,7 @@ export interface ImDelivery {
   mode: ImDeliveryMode
   /** Messages are formatted by `ctx.im.format` (style `xml`) at admission time. */
   content: UserMessage['content'] | readonly ImMessage[]
-  /** Output reply target and thread for this turn (renderers quote it). */
+  /** Output reply target for this turn (renderers quote it when in scope). */
   trigger?: ImMessage
   /** Download media of the delivered messages (subject to config). */
   media?: boolean
@@ -492,7 +583,7 @@ export interface ImDelivery {
   header?: string
 }
 
-/** Narrows `sessions.list()`: by owner, by bound chat, or by parent session; every absent field matches anything. */
+/** Narrows `sessions.list()`: by owner, by default chat, or by parent session; every absent field matches anything. */
 export interface ImSessionFilter {
   owner?: string
   chat?: ImChatKey
@@ -516,15 +607,15 @@ export interface ImResetOptions {
 }
 
 /**
- * Hosted sessions (`ctx.im.sessions`): records keyed by an owner-defined key, their live agents, bindings, durable
+ * Hosted sessions (`ctx.im.sessions`): records keyed by an owner-defined key, their live agents, default chat, durable
  * deliveries and the reset/stop lifecycle. Plugins own their keys and interpret the records they created.
  */
 export interface ImSessions {
-  /** Create-or-get by key (updates composition/bindings/output/meta of the live record). */
+  /** Create-or-get by key (updates composition/chat/output/meta of the live record). */
   ensure(spec: ImSessionSpec): Promise<ImSessionRecord>
   get(keyOrId: string | SessionId): ImSessionRecord | undefined
   list(filter?: ImSessionFilter): ImSessionRecord[]
-  /** Sessions whose bindings include the chat (commands plugin, /stop). */
+  /** Sessions whose default `chat` equals `chat` (commands plugin, /stop). */
   forChat(chat: ImChatKey): ImSessionRecord[]
   /**
    * Durable: recorded first, admitted into the agent inbox (dedupe by id), retried on restart. Throws
@@ -543,7 +634,8 @@ export interface ImSessions {
    * replaced `SessionId`, or `undefined` when `key` is not hosted (or already advanced past `expectedGeneration`).
    */
   reset(key: string, reason: string, options?: ImResetOptions): Promise<SessionId | undefined>
-  bind(target: SessionId | string, bindings: ImBinding[]): Promise<void>
+  /** Update the default chat of a hosted session (or clear it when `undefined`), returning the updated record. */
+  setChat(target: SessionId | string, chat: ImChatKey | undefined): Promise<ImSessionRecord>
   /**
    * Live agent (created/resumed with the stored composition). Serializes on the session's stable `key` behind any
    * in-flight `reset()` / `admit()`, then re-resolves: rejects with `ImError('unavailable')` if `target` is a
@@ -565,30 +657,30 @@ export interface ImSessions {
 // ---------------------------------------------------------------------------------------------------------------
 // Outbound publication, history, formatting
 
-/** Options of one publication (`ctx.im.send` / `ctx.im.stream`): reply target, thread, attribution and receipt key. */
+/** Options of one publication (`ctx.im.send` / `ctx.im.stream`): reply target, attribution and receipt key. */
 export interface ImSendOptions extends SendOptions {
   /** Durable receipt key (tools pass sha256(sessionId, toolCallId)); absent = fire-and-forget. */
   operationId?: string
   /**
-   * Message the publication answers: must name a message stored in `im_messages` for the target chat (keys from
-   * another bot, another chat, or unstored/expired keys are rejected with `ImError('access')`). Rendered as the
-   * content's `<quote>` envelope, and its stored `referrer` becomes the target's for passive replies and thread placement.
+   * Message the publication answers: must name a message stored in `im_messages` for the target chat, or the parent
+   * chat's root message when the target is a thread chat (keys from another bot, another chat, or unstored/expired
+   * keys are rejected with `ImError('access')`). Rendered as the content's `<quote>` envelope, and its stored
+   * `referrer` becomes the target's for passive replies.
    */
   quote?: ImMessageKey
   /**
-   * Thread placement: a `string` targets that explicit thread id; `true` answers inside `quote`'s thread. When both
-   * `thread` and `quote` are omitted for a `session`, defaults to the thread of the message `ImSessions.trigger(session)`
-   * answered last in memory (falling back to the chat's main timeline when none exists or after a restart).
-   */
-  thread?: string | true
-  /**
    * Adapter-opaque reply context of the interaction this publication answers (`Target.referrer`), e.g. the referrer of
-   * a QQ button click so the answer is a passive reply to that click. Replaces the referrer `quote` or `thread` would
-   * supply; grants no access of its own.
+   * a QQ button click so the answer is a passive reply to that click. Replaces the referrer `quote` would supply;
+   * grants no access of its own.
    */
   referrer?: unknown
-  /** For grants check + attribution. */
+  /** Message attribution (stored on receipt, `sessionOf`, and interaction routing); never enforces session bindings. */
   session?: SessionId
+  /**
+   * When `true`, an unpublished platform limit refusal (`PlatformError('limit', published: 'no')` or
+   * `StreamLimitError`) triggers structural element-tree trimming verified offline via `bot.render()` and retries once.
+   */
+  readonly fitLimit?: boolean
 }
 
 /** Outcome of one publication: the durable receipt status, the platform handle and the render report of every part. */
@@ -599,30 +691,145 @@ export interface ImSendResult {
   error?: string
   /** Stored own message (when confirmed/partial). */
   message?: ImMessage
-  /** An `im/before-send` listener dropped the publication (`status` is `failed`, `error` carries its reason). */
+  /**
+   * An `im/send-markdown` or `im/publish` listener dropped the publication (`error` carries its reason): `status` is
+   * `failed` when nothing remains published (single send, unopened stream, or recalled stream), or `partial` (with
+   * `handle`) when a dropped stream's already-published frame could not be recalled.
+   */
   dropped?: true
 }
 
-/** The mutable draft of one publication the `im/before-send` waterfall passes along. */
-export interface ImOutgoing {
-  /** Target chat. */
+/** Options controlling how {@link ImMarkdownApi} parses or expands markdown. */
+export interface ImMarkdownParseOptions {
+  /** Active stream strategy; under `'append'` with `final: false`, only settled blocks are parsed. */
+  readonly strategy?: StreamStrategy
+  /** Whether this is the final content (`false` enables streaming fence/prefix handling). */
+  readonly final?: boolean
+}
+
+/** Result of {@link ImMarkdownApi.parse}: block elements plus optional trailing unclosed fence metadata. */
+export interface ImParsedMarkdown {
+  readonly elements: Element[]
+  /** Trailing `<pre>` element when streaming (`final: false`) ended inside an unclosed code fence. */
+  readonly unclosedFence?: Element<'pre'>
+}
+
+/** Result of {@link ImMarkdownApi.expand}: normalized `<message>` without `<markdown>` nodes, directives, and unclosed fences. */
+export interface ImExpandedContent {
+  readonly content: Element<'message'>
+  readonly directives: ContentDirectives
+  readonly unclosedFences: ReadonlySet<Element>
+}
+
+/** Markdown parsing and element-tree expansion helpers exposed at `ctx.im.markdown`. */
+export interface ImMarkdownApi {
+  /**
+   * Parse GFM markdown into Satori elements with optional streaming metadata.
+   * @param source - GFM markdown source.
+   * @param options - optional stream strategy and finality flags.
+   * @returns parsed elements and optional trailing unclosed `<pre>` element.
+   */
+  parse(source: string, options?: ImMarkdownParseOptions): ImParsedMarkdown
+  /**
+   * Strip root directives, normalize into `<message>`, and expand any legacy `<markdown>` nodes.
+   * @param content - input fragment.
+   * @param options - optional stream strategy and finality flags for trailing `<markdown>` expansion.
+   * @returns normalized `<message>` containing zero `<markdown>` nodes, extracted directives, and unclosed fences.
+   */
+  expand(content: Fragment, options?: ImMarkdownParseOptions): ImExpandedContent
+}
+
+/** Context passed through the `im/send-markdown` pre-parse around-waterfall. */
+export interface ImSendMarkdownContext {
+  /** Admitted target chat key. */
   readonly chat: ImChatKey
-  /** The caller's options: session, quote, thread, operation id. */
-  readonly options: Readonly<ImSendOptions>
-  /** The caller's content, untouched by earlier listeners. */
-  readonly original: Fragment
-  /** What will be published; a listener replaces it to rewrite the message. */
-  content: Fragment
-  /** Set to a reason to publish nothing. */
-  drop?: string
+  /** Resolved chat metadata for the target chat. */
+  readonly chatInfo: ImChat
+  /** Original markdown text supplied by the caller. */
+  readonly original: string
+  /** Mutable markdown text parsed into elements once listeners call `next()`. */
+  text: string
+  /** Caller publication options. */
+  readonly options: ImSendOptions
+}
+
+/** Per-frame streaming metadata passed to {@link ImMessageStream.update} and {@link ImMessageStream.close}. */
+export interface ImStreamFrameOptions {
+  /** Trailing unclosed fenced `<pre>` elements in this frame, forwarded into `im/publish` as `stream.unclosedFences`. */
+  readonly unclosedFences?: ReadonlySet<Element>
+}
+
+/** Stream metadata and controls attached to {@link ImPublishContext.stream} for streamed frames. */
+export interface ImPublishStream {
+  /** Stable unique identifier of this stream instance. */
+  readonly id: string
+  /** Platform streaming strategy of the underlying stream (`patch` | `edit` | `append` | `final`). */
+  readonly strategy: StreamStrategy
+  /** `false` for intermediate `update` frames, `true` for the final `close` frame. */
+  readonly final: boolean
+  /** 1-based monotonic frame sequence number within this stream. */
+  readonly frame: number
+  /** Unclosed fenced `<pre>` elements present in `content` during this frame. */
+  readonly unclosedFences: ReadonlySet<Element>
+  /** Schedule re-running `im/publish` on the stream's latest raw content and frame metadata. */
+  refresh(): void
+  /**
+   * Register a cleanup callback invoked if the stream is aborted or its final close is dropped.
+   * @param cleanup - cleanup function to run on abort.
+   * @returns a disposer that removes the callback.
+   */
+  onAbort(cleanup: () => void): () => void
+}
+
+/** Context passed through the `im/publish` unified outbound element-tree around-waterfall. */
+export interface ImPublishContext {
+  /** Admitted target chat key. */
+  readonly chat: ImChatKey
+  /** Resolved chat metadata for the target chat. */
+  readonly chatInfo: ImChat
+  /** Caller publication options. */
+  readonly options: ImSendOptions
+  /** Normalized `<message>` element tree (zero `<markdown>` nodes); listeners may mutate or replace it. */
+  content: Element<'message'>
+  /** Extracted root content directives; listeners may toggle flags before calling `next()`. */
+  readonly directives: ContentDirectives
+  /** `true` for single sends and stream `close`, `false` for intermediate stream `update` frames. */
+  readonly final: boolean
+  /** Present for streamed publications (`ctx.im.stream`); absent for single sends. */
+  readonly stream?: ImPublishStream
+}
+
+/** Return value of `im/publish` waterfall `next()`: a send outcome or a queued intermediate stream update. */
+export type ImPublishResult =
+  | ImSendResult
+  | { readonly status: 'queued'; readonly handle?: MessageHandle }
+
+/**
+ * Streaming handle returned by {@link ImApi.stream} and {@link ImOutputIO.stream}: extends {@link MessageStream}
+ * with optional {@link ImStreamFrameOptions} on `update` and `close`.
+ */
+export interface ImMessageStream extends MessageStream {
+  /**
+   * Replace the stream content with the latest state; expands markdown and runs `im/publish` serially.
+   * @param content - latest state fragment.
+   * @param frame - optional frame metadata such as `unclosedFences`.
+   */
+  update(content: Fragment, frame?: ImStreamFrameOptions): void
+  /**
+   * Publish the final state through `im/publish`, finish platform streaming, and resolve the handle.
+   * @param final - optional final state fragment (defaults to the latest update).
+   * @param frame - optional frame metadata.
+   * @returns the published handle and render report.
+   */
+  close(final?: Fragment, frame?: ImStreamFrameOptions): Promise<SendResult>
 }
 
 /** Read side of the message store, addressed by the per-chat sequence number (`ctx.im.history`). */
 export interface ImHistory {
   /**
-   * Up to `limit` messages with seq > `seq`, oldest first, keeping only the messages `keep` accepts. A reader of one
-   * conversation passes the test that names it (that thread, or the main timeline), so the limit counts messages of
-   * that conversation instead of whatever the chat happened to put in between.
+   * Up to `limit` messages with seq > `seq`, oldest first, keeping only the messages `keep` accepts. Callers that
+   * narrow the walk with `keep` get up to `limit` matching messages rather than counting filtered-out entries against
+   * the page bound.
    */
   after(chat: ImChatKey, seq: number, limit: number, keep?: (message: ImMessage) => boolean): ImMessage[]
   /** The same walk backwards: up to `limit` messages with seq < `seq`, oldest first. */
@@ -658,15 +865,36 @@ export interface ImOutputs {
  * and status calls. Plugins and tools consume this interface rather than the concrete service.
  */
 export interface ImApi {
+  readonly sources: ImSources
   readonly sessions: ImSessions
   readonly history: ImHistory
   readonly outputs: ImOutputs
+  readonly markdown: ImMarkdownApi
   send(chat: ImChatKey, content: Fragment, options?: ImSendOptions): Promise<ImSendResult>
-  stream(chat: ImChatKey, options?: ImSendOptions & StreamOptions): Promise<MessageStream>
+  /**
+   * Publish GFM markdown into one admitted chat through the `im/send-markdown` pre-parse waterfall followed by
+   * markdown parsing and the `im/publish` element-tree waterfall.
+   * @param chat - the target chat key.
+   * @param text - the GFM markdown text.
+   * @param options - quote, operation id, `fitLimit`, and delivery overrides.
+   * @returns the durable outcome, published handle, render report, and stored own message.
+   */
+  sendMarkdown(chat: ImChatKey, text: string, options?: ImSendOptions): Promise<ImSendResult>
+  stream(chat: ImChatKey, options?: ImSendOptions & StreamOptions): Promise<ImMessageStream>
   format(messages: readonly ImMessage[], options?: ImFormatOptions): Promise<UserMessage['content']>
   /** Bot owning the chat; throws `ImError('unavailable')` when the bot is not mounted. */
   bot(chat: ImChatKey): Bot
   chat(key: ImChatKey): ImChat | undefined
+  /**
+   * Derive and persist a child thread chat anchored on `rootMessage` inside `parent`, when the owning bot supports
+   * threads for `parent`. Returns `undefined` on platforms or chat types without thread support.
+   */
+  threadChat(parent: ImChatKey, rootMessage: ImMessageKey | string): Promise<ImChat | undefined>
+  /**
+   * Resolve and authorize the target chat for a session's read, write, or output action through the `im/resolve-chat`
+   * waterfall, followed by active source admission and write-permission enforcement.
+   */
+  resolveChat(request: ImResolveChatRequest): Promise<ImChat>
   /**
    * One message of one chat: the stored message when this deployment received it, and a platform read otherwise, so a
    * reference to a message that never reached this deployment still resolves. A platform read is stored like any
@@ -682,9 +910,10 @@ export interface ImApi {
   status(): ImStatus
 }
 
-/** Read-only snapshot of the deployment: mounted bots, configured sources, sessions and the work still pending. */
+/** Read-only snapshot of the deployment: mounted bots, admission rules, sessions and the work still pending. */
 export interface ImStatus {
   bots: { id: string; platform: string; sid: string; status: number }[]
+  /** The provided rules, in admission order. */
   sources: ImSourceConfig[]
   sessions: ImSessionRecord[]
   pendingDeliveries: number
@@ -712,6 +941,11 @@ export interface ImActivity {
   session: ImSessionRecord
   turn: number
   status: 'running' | 'done' | 'cancelled' | 'error'
+  /**
+   * True when the turn was interrupted by host or agent disposal (shutdown/restart) rather than a user stop:
+   * `status` is `'cancelled'` when the agent aborted the turn, or `'running'` when the IM service shut down first.
+   */
+  disposed?: boolean
   segments: readonly ImSegment[]
   trigger?: ImMessage
   /** Error message when `status === 'error'`. */
@@ -728,19 +962,19 @@ export interface ImOutputRenderer {
   /** `summary` | `trace` | custom. */
   readonly id: string
   /**
-   * Called once per turn for sessions whose `spec.output === id` and that may publish into the turn's target chat:
-   * the trigger's chat when a writable binding covers it, else the writable home binding.
+   * Called once per turn for sessions whose `spec.output === id` and whose target chat resolved through
+   * {@link ImApi.resolveChat} with `kind: 'output'`.
    */
   begin(activity: ImActivity, io: ImOutputIO): ImTurnOutput
 }
 
-/** What one rendered turn publishes through: the bound chat and sends quoting the turn's trigger. */
+/** What one rendered turn publishes through: the resolved target chat and sends quoting the turn's trigger. */
 export interface ImOutputIO {
-  /** Target chat of the turn (the trigger's chat when writable for the session, else the home chat). */
+  /** Resolved target chat of the turn. */
   chat: ImChatKey
-  /** Quote/thread from `activity.trigger` when it belongs to {@link chat}; attributed to the session. */
-  stream(options?: StreamOptions): Promise<MessageStream>
-  send(content: Fragment): Promise<ImSendResult>
+  /** Quote from `activity.trigger` when it belongs to {@link chat} (or is its parent root message); attributed to the session. */
+  stream(options?: ImSendOptions & StreamOptions): Promise<ImMessageStream>
+  send(content: Fragment, options?: ImSendOptions): Promise<ImSendResult>
 }
 
 /** Per-turn output of a renderer: updates while the turn runs, one `end` when it settles. */

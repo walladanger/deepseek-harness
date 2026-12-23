@@ -14,9 +14,10 @@ function fixture() {
   const files = {
     'package.json': JSON.stringify({ version: '1.0.0', packageManager: 'pnpm@11.28.5' }),
     'pnpm-lock.yaml': 'lockfileVersion: 9.0\n',
-    'packages/experimental/cua-macos/native/Package.swift': '// swift package\n',
-    'packages/experimental/cua-macos/native/Sources/Main.swift': 'print("one")\n',
-    'packages/experimental/cua-macos/native/Info.plist': 'application identity',
+    'packages/computer-use/cua-macos/native/Package.swift': '// swift package\n',
+    'packages/computer-use/cua-macos/native/Sources/Main.swift': 'print("one")\n',
+    'packages/computer-use/cua-macos/native/Info.plist': 'application identity',
+    'packages/computer-use/app-cast/native/macos/Main.swift': 'capture source',
     'scripts/cua-helper/package.ts': 'build helper',
     'apps/desktop/scripts/notarize-macos.mjs': 'notarize helper',
     '.github/workflows/cua-helper-package-macos.yml': 'build configuration',
@@ -29,7 +30,7 @@ function fixture() {
   }
   git('init', '--quiet')
   git('add', '.')
-  return { root, git, source: join(root, 'packages/experimental/cua-macos/native/Sources/Main.swift') }
+  return { root, git, source: join(root, 'packages/computer-use/cua-macos/native/Sources/Main.swift') }
 }
 
 function copyHelperScripts(root: string): void {
@@ -52,14 +53,15 @@ it('keeps identical source bytes across product versions and unrelated package e
   expect(cuaHelperSourceDigest(f.root)).not.toBe(before)
 })
 
-it.each(['add', 'delete', 'rename', 'resource', 'dependency', 'script', 'workflow', 'package manager'])(
+it.each(['add', 'delete', 'rename', 'capture', 'resource', 'dependency', 'script', 'workflow', 'package manager'])(
   'invalidates %s changes', (change) => {
     const f = fixture()
     const before = cuaHelperSourceDigest(f.root)
     if (change === 'add') writeFileSync(join(dirname(f.source), 'Added.swift'), 'new source')
     if (change === 'delete') rmSync(f.source)
     if (change === 'rename') renameSync(f.source, join(dirname(f.source), 'Renamed.swift'))
-    if (change === 'resource') writeFileSync(join(f.root, 'packages/experimental/cua-macos/native/Info.plist'), 'changed identity')
+    if (change === 'capture') writeFileSync(join(f.root, 'packages/computer-use/app-cast/native/macos/Main.swift'), 'changed capture')
+    if (change === 'resource') writeFileSync(join(f.root, 'packages/computer-use/cua-macos/native/Info.plist'), 'changed identity')
     if (change === 'dependency') writeFileSync(join(f.root, 'pnpm-lock.yaml'), 'changed dependency')
     if (change === 'script') writeFileSync(join(f.root, 'apps/desktop/scripts/notarize-macos.mjs'), 'changed notarization')
     if (change === 'workflow') writeFileSync(join(f.root, '.github/workflows/cua-helper-package-macos.yml'), 'changed build configuration')
@@ -85,12 +87,12 @@ it('fails on missing required tracked build inputs', () => {
   expect(() => cuaHelperSourceDigest(f.root)).toThrow('missing tracked build input')
 })
 
-it.each(['preset', 'identity', 'team', 'certificate', 'toolchain', 'source'])(
+it.each(['preset', 'identity', 'team', 'certificate', 'toolchain', 'source', 'architecture'])(
   'invalidates changed %s while credentials stay outside the build key', (change) => {
     const f = fixture()
     const certificate = join(f.root, 'signing.p12')
     writeFileSync(certificate, 'fixture encrypted certificate')
-    const environment = { CSC_LINK: certificate, DSH_PACKAGING_PRESET: 'production',
+    const environment: NodeJS.ProcessEnv = { CSC_LINK: certificate, DSH_PACKAGING_PRESET: 'production',
       DSH_DESKTOP_MACOS_SIGNING_IDENTITY: 'Fixture (ABCDEFGHIJ)', DSH_DESKTOP_MACOS_TEAM_ID: 'ABCDEFGHIJ',
       APPLE_APP_SPECIFIC_PASSWORD: 'private-password' }
     const source = cuaHelperSourceDigest(f.root)
@@ -99,6 +101,7 @@ it.each(['preset', 'identity', 'team', 'certificate', 'toolchain', 'source'])(
     environment.APPLE_APP_SPECIFIC_PASSWORD = 'new-private-password'
     expect(cuaHelperBuildKey(source, environment, run)).toBe(before)
     if (change === 'preset') environment.DSH_PACKAGING_PRESET = 'test'
+    if (change === 'architecture') environment.CUA_DESKTOP_ARCH = 'x64'
     if (change === 'identity') environment.DSH_DESKTOP_MACOS_SIGNING_IDENTITY = 'Other (ABCDEFGHIJ)'
     if (change === 'team') environment.DSH_DESKTOP_MACOS_TEAM_ID = '1234567890'
     if (change === 'certificate') writeFileSync(certificate, 'another certificate')

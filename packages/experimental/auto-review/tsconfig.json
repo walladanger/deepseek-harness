@@ -21,13 +21,19 @@
       "path": "../../context/agent-instructions"
     },
     {
-      "path": "../../compaction/compaction"
+      "path": "../../compaction/compaction/tsconfig.host.json"
+    },
+    {
+      "path": "../../llm/auxiliary-model"
     },
     {
       "path": "../../llm/llm"
     },
     {
       "path": "../../core/session"
+    },
+    {
+      "path": "../../core/session-store"
     },
     {
       "path": "../../subagent/subagent"

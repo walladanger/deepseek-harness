@@ -2,13 +2,14 @@ import { existsSync } from 'node:fs'
 import { access, mkdir, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { basename, join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { pluginRecordOf } from '@deepseek-ai/dsh-session'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { FsError } from '@deepseek-ai/dsh-fs'
 import WorktreeService from '../src/index.ts'
 import type { RestoreWorktreeRequest } from '../src/index.ts'
-import { contents, git, harness, repository, testAgent } from './harness.ts'
+import { contents, forkedAgent, git, harness, hostedAgent, repository, testAgent } from './harness.ts'
 
 let ctx: Context | undefined
 const roots: string[] = []
@@ -29,7 +30,7 @@ describe('creating and entering retained worktrees', () => {
   it('pins HEAD, preserves source edits and index, enters the new branch, and ignores its new pool', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const baseCommit = await git(root, 'rev-parse', 'HEAD')
     await writeFile(join(root, 'tracked.txt'), 'staged\n')
     await git(root, 'add', 'tracked.txt')
@@ -61,7 +62,7 @@ describe('creating and entering retained worktrees', () => {
   it('exits a nested worktree to the worktree it was created in, then to the source checkout, and refuses outside one', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const outer = await ctx.worktrees.create(agent, { name: 'outer' })
     const inner = await ctx.worktrees.create(agent, { name: 'inner' })
     expect(inner.repositoryRoot).toBe(outer.path)
@@ -81,7 +82,7 @@ describe('creating and entering retained worktrees', () => {
   it('exits a worktree from one of its subdirectories', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const created = await ctx.worktrees.create(agent, { name: 'topic' })
     await mkdir(join(created.path, 'src'))
     await ctx.workingDirectory.set(agent, join(created.path, 'src'))
@@ -92,7 +93,7 @@ describe('creating and entering retained worktrees', () => {
   it('enters an existing worktree of the pool by name, records the entry, and exits to the checkout it entered from', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const path = join(root, '.agents/worktrees/other')
     await git(root, 'worktree', 'add', '-b', 'other', path)
     await writeFile(join(path, 'local.txt'), 'kept\n')
@@ -117,7 +118,7 @@ describe('creating and entering retained worktrees', () => {
   it('enters a worktree again after leaving it, reporting its creation on exit, and lets another Session enter it', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const created = await ctx.worktrees.create(agent, { name: 'topic' })
     await ctx.worktrees.exit(agent)
     const entered = { path: created.path, branch: 'topic', repositoryRoot: root }
@@ -126,7 +127,7 @@ describe('creating and entering retained worktrees', () => {
     expect(ctx.workingDirectory.get(agent.session)).toBe(created.path)
     await expect(ctx.worktrees.exit(agent)).resolves.toEqual(created)
 
-    const other = testAgent(ctx, root, 'second-session')
+    const other = await testAgent(ctx, root, 'second-session')
     await ctx.worktrees.enter(other, { name: 'topic' })
     await ctx.worktrees.exit(other)
     await ctx.worktrees.enter(other, { name: 'topic' })
@@ -138,7 +139,7 @@ describe('creating and entering retained worktrees', () => {
   it('enters a detached worktree without a branch, and a nested worktree only from the checkout that holds it', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const detached = join(root, '.agents/worktrees/detached')
     await git(root, 'worktree', 'add', '--detach', detached)
     const entered = await ctx.worktrees.enter(agent, { name: 'detached' })
@@ -161,7 +162,7 @@ describe('creating and entering retained worktrees', () => {
   it('refuses a name outside the pool, an unregistered directory, and a link that leaves the pool, without moving', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const pool = join(root, '.agents/worktrees')
     await mkdir(join(pool, 'plain'), { recursive: true })
     const outside = join(root, 'elsewhere')
@@ -183,10 +184,58 @@ describe('creating and entering retained worktrees', () => {
     expect(agent.session.snapshotEvents().some(event => event.type === 'workspace-root/change' || pluginRecordOf(event) !== undefined)).toBe(false)
   })
 
+  it('refuses to create a worktree while the Session\'s tool calls run on an execution host, before running a command', async () => {
+    const root = await repo()
+    ctx = await harness(root)
+    const agent = await hostedAgent(ctx, root, { id: 'build', cwd: '/srv/app' })
+    // No child process runs: the refusal precedes every Git command and the directory allocation.
+    const spawn = vi.spyOn(ctx.subprocess, 'spawn')
+    const before = agent.session.snapshotEvents().length
+    const refused = {
+      name: 'WorktreeError',
+      code: 'WORKTREE_HOST_UNSUPPORTED',
+      message: 'A worktree is a directory on the local machine, and this session\'s tool calls run on host "build". '
+        + 'Create or enter a worktree while its tool calls run on the local machine.',
+    }
+    await expect(ctx.worktrees.create(agent, { name: 'topic' })).rejects.toMatchObject(refused)
+    // The refusal also precedes the validation of the request.
+    await expect(ctx.worktrees.create(agent, { name: '../escape' })).rejects.toMatchObject(refused)
+    expect(existsSync(join(root, '.agents/worktrees/topic'))).toBe(false)
+    await expect(git(root, 'rev-parse', '--verify', 'refs/heads/topic')).rejects.toThrow('Needed a single revision')
+    expect(agent.session.snapshotEvents()).toHaveLength(before)
+    expect(ctx.workingDirectory.get(agent.session)).toBe(root)
+    expect(ctx.workingDirectory.host(agent.session)).toEqual({ id: 'build', cwd: '/srv/app' })
+    expect(spawn).not.toHaveBeenCalled()
+    // Once the Session's tool calls run here again, the same name allocates the checkout.
+    await ctx.workingDirectory.set(agent, root, undefined, null)
+    await expect(ctx.worktrees.create(agent, { name: 'topic' })).resolves.toMatchObject({ branch: 'topic' })
+    expect(spawn).toHaveBeenCalled()
+    spawn.mockRestore()
+  })
+
+  it('refuses to enter a worktree while the Session\'s tool calls run on an execution host', async () => {
+    const root = await repo()
+    ctx = await harness(root)
+    await git(root, 'worktree', 'add', '-b', 'other', join(root, '.agents/worktrees/other'))
+    const agent = await hostedAgent(ctx, root, { id: 'build', cwd: '/srv/app' })
+    const spawn = vi.spyOn(ctx.subprocess, 'spawn')
+    const before = agent.session.snapshotEvents().length
+    const refused = { name: 'WorktreeError', code: 'WORKTREE_HOST_UNSUPPORTED' }
+    await expect(ctx.worktrees.enter(agent, { name: 'other' })).rejects.toMatchObject(refused)
+    // The refusal precedes the validation of the request and every Git command.
+    await expect(ctx.worktrees.enter(agent, { name: '../escape' })).rejects.toMatchObject(refused)
+    expect(spawn).not.toHaveBeenCalled()
+    spawn.mockRestore()
+    expect(agent.session.snapshotEvents()).toHaveLength(before)
+    expect(ctx.workingDirectory.get(agent.session)).toBe(root)
+    await ctx.workingDirectory.set(agent, root, undefined, null)
+    await expect(ctx.worktrees.enter(agent, { name: 'other' })).resolves.toMatchObject({ branch: 'other' })
+  })
+
   it('rejects an entry cancelled before it starts, and every entry after service disposal, without changing the directory', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     await git(root, 'worktree', 'add', '-b', 'other', join(root, '.agents/worktrees/other'))
     await expect(ctx.worktrees.enter(agent, { name: 'other' }, AbortSignal.abort(new Error('caller left')))).rejects.toThrow('caller left')
     expect(ctx.workingDirectory.get(agent.session)).toBe(root)
@@ -199,7 +248,7 @@ describe('creating and entering retained worktrees', () => {
   it('rejects an exit cancelled before it starts, and every exit after service disposal, without changing the directory', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const created = await ctx.worktrees.create(agent, { name: 'topic' })
     await expect(ctx.worktrees.exit(agent, AbortSignal.abort(new Error('caller left')))).rejects.toThrow('caller left')
     expect(ctx.workingDirectory.get(agent.session)).toBe(created.path)
@@ -212,7 +261,7 @@ describe('creating and entering retained worktrees', () => {
   it('reports the prepare stage, then the checkout stage, before each begins', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const phases: string[] = []
 
     const result = await ctx.worktrees.create(agent, { name: 'staged' }, undefined, (phase) => {
@@ -232,7 +281,7 @@ describe('creating and entering retained worktrees', () => {
     await writeFile(join(root, 'tracked.txt'), 'later\n')
     await git(root, 'commit', '-am', 'later')
     ctx = await harness(original)
-    const agent = testAgent(ctx, original)
+    const agent = await testAgent(ctx, original)
     await ctx.workingDirectory.set(agent, join(root, 'nested'))
 
     const result = await ctx.worktrees.create(agent, { name: 'topic/nested', from: 'baseline' })
@@ -246,7 +295,7 @@ describe('creating and entering retained worktrees', () => {
     await mkdir(join(root, 'checkouts'))
     await writeFile(join(root, 'checkouts/.gitignore'), 'custom\n')
     ctx = await harness(root, { directory: 'checkouts', namePrefix: 'task-' })
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const created = await ctx.worktrees.create(agent)
     expect(created.branch).toMatch(/^task-[0-9a-f]{8}$/)
     expect(created.path).toBe(join(root, 'checkouts', created.branch))
@@ -256,7 +305,7 @@ describe('creating and entering retained worktrees', () => {
   it('names a generated worktree after the UUID in the Session id', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root, 'session-6B1F02C4-61de-44ee-813f-1191894bc2c5')
+    const agent = await testAgent(ctx, root, 'session-6B1F02C4-61de-44ee-813f-1191894bc2c5')
     const created = await ctx.worktrees.create(agent)
     expect(created.branch).toMatch(/^dsh-6b1f02c4-[0-9a-f]{4}$/)
     expect(created.path).toBe(join(root, '.agents/worktrees', created.branch))
@@ -270,7 +319,7 @@ describe('creating and entering retained worktrees', () => {
     await git(linked, 'commit', '-am', 'linked revision')
     const baseCommit = await git(linked, 'rev-parse', 'HEAD')
     ctx = await harness(linked)
-    const agent = testAgent(ctx, linked)
+    const agent = await testAgent(ctx, linked)
 
     const result = await ctx.worktrees.create(agent, { name: 'from-linked' })
 
@@ -290,7 +339,7 @@ describe('creating and entering retained worktrees', () => {
     const root = await repo()
     const pool = join(root, 'checkouts')
     ctx = await harness(root, { directory: 'checkouts' })
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     if (stage === 'preflight') {
       await writeFile(pool, 'retain this file\n')
     } else {
@@ -326,7 +375,7 @@ describe('creating and entering retained worktrees', () => {
       }
       return value
     })
-    const result = await ctx.worktrees.create(testAgent(ctx, root), { name: 'pinned' })
+    const result = await ctx.worktrees.create(await testAgent(ctx, root), { name: 'pinned' })
     expect(result.baseCommit).toBe(baseCommit)
     expect(await git(root, 'rev-parse', 'HEAD')).not.toBe(baseCommit)
     expect(await contents(join(result.path, 'tracked.txt'))).toBe('initial\n')
@@ -340,7 +389,7 @@ describe('creating and entering retained worktrees', () => {
     const missing = await git(partial, 'rev-list', '--objects', '--missing=print', 'HEAD')
     expect(missing.split('\n').filter(line => line.startsWith('?'))).toHaveLength(1)
     ctx = await harness(partial)
-    const agent = testAgent(ctx, partial)
+    const agent = await testAgent(ctx, partial)
 
     await expect(ctx.worktrees.create(agent, { name: 'local-only' })).rejects.toMatchObject({
       code: 'WORKTREE_COMMAND_FAILED', message: expect.stringContaining('worktree command failed') as string,
@@ -367,7 +416,7 @@ describe('creating and entering retained worktrees', () => {
       signal.throwIfAborted()
       return resolveExecutable(command, env, signal)
     })
-    const operation = service.create(testAgent(ctx, root), { name: 'cancelled' })
+    const operation = service.create(await testAgent(ctx, root), { name: 'cancelled' })
     const rejection = expect(operation).rejects.toMatchObject({
       name: 'WorktreeError', code: 'WORKTREE_UNAVAILABLE', message: 'worktree service disposed',
     })
@@ -387,7 +436,7 @@ describe('creating and entering retained worktrees', () => {
       await disposal
       expect(disposed).toBe(true)
       expect(await readdir(root)).toEqual(['.git', 'tracked.txt'])
-      await expect(service.create(testAgent(ctx, root, 'after-disposal'))).rejects.toMatchObject({
+      await expect(service.create(await testAgent(ctx, root, 'after-disposal'))).rejects.toMatchObject({
         name: 'WorktreeError', code: 'WORKTREE_UNAVAILABLE', message: 'worktree service disposed',
       })
     } finally {
@@ -400,8 +449,8 @@ describe('creating and entering retained worktrees', () => {
   it('claims one checkout when concurrent callers choose the same new name', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const first = testAgent(ctx, root, 'first')
-    const second = testAgent(ctx, root, 'second')
+    const first = await testAgent(ctx, root, 'first')
+    const second = await testAgent(ctx, root, 'second')
     const original = ctx.fs.lstat.bind(ctx.fs)
     let observed = 0
     let release!: () => void
@@ -427,14 +476,14 @@ describe('creating and entering retained worktrees', () => {
     const root = await repo()
     await mkdir(join(root, '.agents/worktrees'), { recursive: true })
     ctx = await harness(root)
-    await ctx.worktrees.create(testAgent(ctx, root), { name: 'topic' })
+    await ctx.worktrees.create(await testAgent(ctx, root), { name: 'topic' })
     expect(await readdir(join(root, '.agents/worktrees'))).toEqual(['topic'])
   })
 
   it('refuses branch or destination reuse and invalid local revisions before changing cwd', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     await git(root, 'branch', 'existing')
     await mkdir(join(root, '.agents/worktrees/occupied'), { recursive: true })
     await expect(ctx.worktrees.create(agent, { name: 'existing' })).rejects.toMatchObject({
@@ -466,7 +515,7 @@ describe('creating and entering retained worktrees', () => {
   ])('retains the checkout and branch if publishing the new cwd fails with %s', async (_label, failure, identity) => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     await ctx.workingDirectory.ensure(agent)
     vi.spyOn(ctx.workingDirectory, 'set').mockRejectedValueOnce(failure)
     await expect(ctx.worktrees.create(agent, { name: 'retained' })).rejects.toMatchObject({
@@ -480,7 +529,7 @@ describe('creating and entering retained worktrees', () => {
   it('does not spawn Git when the sandbox refuses the standing workspace-write policy', async () => {
     const root = await repo()
     ctx = await harness(root, {}, 'workspace-write')
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const failure = new Error('fixture sandbox refused confinement')
     const confine = vi.spyOn(ctx.sandbox, 'confine').mockRejectedValue(failure)
     const spawn = vi.spyOn(ctx.subprocess, 'spawn')
@@ -500,7 +549,7 @@ describe('creating and entering retained worktrees', () => {
     await writeFile(join(root, 'tracked.txt'), 'dirty source\n')
     const config = await contents(join(root, '.git/config'))
     ctx = await harness(root)
-    const result = await ctx.worktrees.create(testAgent(ctx, root), { name: 'configured' })
+    const result = await ctx.worktrees.create(await testAgent(ctx, root), { name: 'configured' })
     expect(await contents(join(root, 'tracked.txt'))).toBe('dirty source\n')
     expect(await contents(join(root, '.git/config'))).toBe(config)
     expect(await contents(join(result.path, 'tracked.txt'))).toBe('initial\n')
@@ -513,14 +562,14 @@ describe('creating and entering retained worktrees', () => {
       await expect(harness(root, config)).rejects.toThrow('worktree:')
     }
     ctx = await harness(root)
-    await expect(ctx.worktrees.create(testAgent(ctx, root), {}, AbortSignal.abort(new Error('cancelled')))).rejects.toThrow('cancelled')
+    await expect(ctx.worktrees.create(await testAgent(ctx, root), {}, AbortSignal.abort(new Error('cancelled')))).rejects.toThrow('cancelled')
     expect(await readdir(root)).toEqual(['.git', 'tracked.txt'])
   })
 
   it('refuses truncated Git metadata before allocating a checkout', async () => {
     const root = await repo()
     ctx = await harness(root, { maxOutputBytes: 1 })
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     await expect(ctx.worktrees.create(agent, { name: 'bounded' })).rejects.toMatchObject({
       code: 'WORKTREE_OUTPUT_TOO_LARGE', message: 'worktree command output exceeds maxOutputBytes',
     })
@@ -531,7 +580,7 @@ describe('creating and entering retained worktrees', () => {
   it('reports an elapsed command deadline as a timeout', async () => {
     const root = await repo()
     ctx = await harness(root, { timeoutMs: 20 })
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     vi.spyOn(ctx.subprocess, 'resolveExecutable').mockImplementation((_command, _env, signal) => new Promise((_resolve, reject) => {
       signal?.addEventListener('abort', () => { reject(signal.reason as Error) }, { once: true })
     }))
@@ -547,7 +596,7 @@ describe('creating and entering retained worktrees', () => {
   ])('classifies %s thrown after caller cancellation', async (_label, failure, name) => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     await ctx.workingDirectory.ensure(agent)
     const controller = new AbortController()
     vi.spyOn(ctx.workingDirectory, 'set').mockImplementationOnce(() => {
@@ -562,7 +611,7 @@ describe('creating and entering retained worktrees', () => {
   it('retains a caller cancellation reason when allocation is cancelled before its child starts', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const controller = new AbortController()
     const resolveExecutable = ctx.subprocess.resolveExecutable.bind(ctx.subprocess)
     const probe = vi.spyOn(ctx.subprocess, 'resolveExecutable').mockImplementation(async (command, env, signal) => {
@@ -578,6 +627,128 @@ describe('creating and entering retained worktrees', () => {
     } finally {
       probe.mockRestore()
     }
+  })
+})
+
+describe('keeping the tool calls of a Session in a worktree on this machine', () => {
+  const host = { id: 'build', cwd: '/srv/app' }
+  /** The directory changes and host selections a Session recorded, in log order. */
+  const changes = (agent: Agent) => agent.session.snapshotEvents().flatMap(event => event.type === 'workspace-root/change' ? [event.data] : [])
+
+  it.each(['created', 'entered'] as const)('refuses an execution host while the Session is in a worktree it %s, and selects it after the Session left', async (record) => {
+    const root = await repo()
+    ctx = await harness(root)
+    const agent = await testAgent(ctx, root)
+    const path = join(root, '.agents/worktrees/topic')
+    if (record === 'created') {
+      await ctx.worktrees.create(agent, { name: 'topic' })
+    } else {
+      await git(root, 'worktree', 'add', '-b', 'topic', path)
+      await ctx.worktrees.enter(agent, { name: 'topic' })
+    }
+    await mkdir(join(path, 'src'))
+    const refusal = {
+      name: 'WorktreeError', code: 'WORKTREE_HOST_UNSUPPORTED',
+      message: `Tool calls of this session cannot run on host "build" while its working directory is in the worktree ${JSON.stringify(path)}, whose files are on the local machine. Leave the worktree first, then select the host.`,
+    }
+    const recorded = changes(agent)
+    await expect(ctx.workingDirectory.setHost(agent, host)).rejects.toMatchObject(refusal)
+    // A move that names the host is refused when it stays in the worktree, under an absolute or a relative path.
+    await expect(ctx.workingDirectory.set(agent, path, undefined, host)).rejects.toMatchObject(refusal)
+    await expect(ctx.workingDirectory.set(agent, join(path, 'src'), undefined, host)).rejects.toMatchObject(refusal)
+    await expect(ctx.workingDirectory.set(agent, 'src', undefined, host)).rejects.toMatchObject(refusal)
+    expect(changes(agent)).toEqual(recorded)
+    expect(ctx.workingDirectory.host(agent.session)).toBeUndefined()
+    // A path the filesystem cannot resolve is the working-directory service's to report.
+    await expect(ctx.workingDirectory.set(agent, 'bad\0path', undefined, host)).rejects.toBeInstanceOf(FsError)
+    await expect(ctx.workingDirectory.set(agent, '', undefined, host)).rejects.toMatchObject({ code: 'WORKING_DIRECTORY_INVALID' })
+
+    // The local machine and a move that names no host are not refused, also in a subdirectory of the worktree.
+    await ctx.workingDirectory.setHost(agent, null)
+    await expect(ctx.workingDirectory.set(agent, 'src')).resolves.toBe(join(path, 'src'))
+    await expect(ctx.workingDirectory.setHost(agent, host)).rejects.toMatchObject(refusal)
+    await expect(ctx.workingDirectory.set(agent, path, undefined, null)).resolves.toBe(path)
+    expect(changes(agent)).toEqual([...recorded, { cwd: join(path, 'src') }, { cwd: path }])
+
+    await ctx.worktrees.exit(agent)
+    await ctx.workingDirectory.setHost(agent, host)
+    expect(ctx.workingDirectory.host(agent.session)).toEqual(host)
+    expect(changes(agent).at(-1)).toEqual({ cwd: root, host })
+  })
+
+  it('moves a Session out of its worktree to a directory outside every recorded worktree with an execution host', async () => {
+    const root = await repo()
+    ctx = await harness(root)
+    const agent = await testAgent(ctx, root)
+    const created = await ctx.worktrees.create(agent, { name: 'topic' })
+    await expect(ctx.workingDirectory.set(agent, root, undefined, host)).resolves.toBe(root)
+    expect(ctx.workingDirectory.host(agent.session)).toEqual(host)
+    // The pool that holds the worktree is not a recorded worktree.
+    await expect(ctx.workingDirectory.set(agent, join(root, '.agents/worktrees'), undefined, host)).resolves.toBe(join(root, '.agents/worktrees'))
+    await expect(ctx.workingDirectory.set(agent, created.path, undefined, host)).rejects.toMatchObject({ code: 'WORKTREE_HOST_UNSUPPORTED' })
+    // On the host, entering the worktree is refused with the same code.
+    await expect(ctx.worktrees.enter(agent, { name: 'topic' })).rejects.toMatchObject({ code: 'WORKTREE_HOST_UNSUPPORTED' })
+    expect(ctx.workingDirectory.get(agent.session)).toBe(join(root, '.agents/worktrees'))
+  })
+
+  it('refuses an execution host in a fork whose inherited log records the worktree it works in, and selects it after the fork left', async () => {
+    const root = await repo()
+    ctx = await harness(root)
+    const source = await testAgent(ctx, root)
+    const created = await ctx.worktrees.create(source, { name: 'topic' })
+    const fork = await forkedAgent(ctx, root, source)
+    // The creation record lies in the prefix the fork inherits.
+    expect(fork.session.inheritedEventCount).toBe(source.session.snapshotEvents().length)
+    expect(ctx.workingDirectory.get(fork.session)).toBe(created.path)
+    const inherited = changes(fork)
+    await expect(ctx.workingDirectory.setHost(fork, host)).rejects.toMatchObject({
+      name: 'WorktreeError', code: 'WORKTREE_HOST_UNSUPPORTED',
+      message: `Tool calls of this session cannot run on host "build" while its working directory is in the worktree ${JSON.stringify(created.path)}, whose files are on the local machine. Leave the worktree first, then select the host.`,
+    })
+    expect(changes(fork)).toEqual(inherited)
+    await expect(ctx.worktrees.exit(fork)).resolves.toEqual(created)
+    await ctx.workingDirectory.setHost(fork, host)
+    expect(changes(fork).at(-1)).toEqual({ cwd: root, host })
+    // The Session it forked stays in the worktree, where the host is refused.
+    await expect(ctx.workingDirectory.setHost(source, host)).rejects.toMatchObject({ code: 'WORKTREE_HOST_UNSUPPORTED' })
+  })
+
+  it('refuses a move with an execution host whose path reaches a recorded worktree through a symbolic link or a `..` segment', async () => {
+    const root = await repo()
+    ctx = await harness(root)
+    const agent = await testAgent(ctx, root)
+    const created = await ctx.worktrees.create(agent, { name: 'topic' })
+    await mkdir(join(created.path, 'src'))
+    await ctx.worktrees.exit(agent)
+    const link = join(root, 'link')
+    await symlink(created.path, link, 'junction')
+    const recorded = changes(agent)
+    const spellings = [
+      link,
+      join(link, 'src'),
+      `${join(created.path, 'src')}${sep}..`,
+      ['.agents', 'worktrees', 'topic', 'src', '..'].join(sep),
+    ]
+    for (const spelling of spellings) {
+      await expect(ctx.workingDirectory.set(agent, spelling, undefined, host), spelling).rejects.toMatchObject({
+        name: 'WorktreeError', code: 'WORKTREE_HOST_UNSUPPORTED',
+        message: `Tool calls of this session cannot run on host "build" while its working directory is in the worktree ${JSON.stringify(created.path)}, whose files are on the local machine. Leave the worktree first, then select the host.`,
+      })
+    }
+    expect(changes(agent)).toEqual(recorded)
+    expect(ctx.workingDirectory.host(agent.session)).toBeUndefined()
+  })
+
+  it('refuses nothing once the plugin is unloaded', async () => {
+    const root = await repo()
+    ctx = await harness(root)
+    const agent = await testAgent(ctx, root)
+    const created = await ctx.worktrees.create(agent, { name: 'topic' })
+    await expect(ctx.workingDirectory.setHost(agent, host)).rejects.toMatchObject({ code: 'WORKTREE_HOST_UNSUPPORTED' })
+    const [fiber] = [...ctx.registry.get(WorktreeService)!.fibers]
+    await fiber!.dispose()
+    await ctx.workingDirectory.setHost(agent, host)
+    expect(changes(agent).at(-1)).toEqual({ cwd: created.path, host })
   })
 })
 
@@ -599,7 +770,7 @@ describe('fetching the remote base branch first', () => {
   it('fetches only the chosen branch, without tags, then pins and checks out the fetched commit without an upstream', async () => {
     const { clone, fetched } = await behindClone()
     ctx = await harness(clone)
-    const agent = testAgent(ctx, clone)
+    const agent = await testAgent(ctx, clone)
     const phases: string[] = []
 
     const result = await ctx.worktrees.create(agent, { name: 'fresh', from: 'refs/remotes/origin/main', fetch: true }, undefined, (phase) => {
@@ -623,7 +794,7 @@ describe('fetching the remote base branch first', () => {
     await git(clone, 'config', 'remote.team.url', join(upstream, 'missing.git'))
     await git(clone, 'config', 'remote.team.fetch', '+refs/heads/*:refs/remotes/team/*')
     ctx = await harness(clone)
-    const agent = testAgent(ctx, clone)
+    const agent = await testAgent(ctx, clone)
 
     const result = await ctx.worktrees.create(agent, { name: 'forked', from: 'refs/remotes/team/fork/main', fetch: true })
 
@@ -634,7 +805,7 @@ describe('fetching the remote base branch first', () => {
   it('refuses a base that is not a remote-tracking branch of a configured remote', async () => {
     const { clone } = await behindClone()
     ctx = await harness(clone)
-    const agent = testAgent(ctx, clone)
+    const agent = await testAgent(ctx, clone)
     const phases: string[] = []
     const record = (phase: string): void => { phases.push(phase) }
 
@@ -654,7 +825,7 @@ describe('fetching the remote base branch first', () => {
     const { upstream, clone } = await behindClone()
     await git(clone, 'remote', 'set-url', 'origin', join(upstream, 'missing.git'))
     ctx = await harness(clone)
-    const agent = testAgent(ctx, clone)
+    const agent = await testAgent(ctx, clone)
     const phases: string[] = []
 
     await expect(ctx.worktrees.create(agent, { name: 'offline', from: 'refs/remotes/origin/main', fetch: true }, undefined, (phase) => {
@@ -691,10 +862,10 @@ describe('restoring removed worktrees', () => {
   it('checks the branch out again at its latest commit after removing only its stale registration, without entering the checkout', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const created = await ctx.worktrees.create(agent, { name: 'topic' })
     const tip = await commitIn(created.path, 'later.txt')
-    const abandoned = await ctx.worktrees.create(testAgent(ctx, root, 'abandoned'), { name: 'abandoned' })
+    const abandoned = await ctx.worktrees.create(await testAgent(ctx, root, 'abandoned'), { name: 'abandoned' })
     await ctx.workingDirectory.set(agent, root)
     await rm(created.path, { recursive: true, force: true })
     await rm(abandoned.path, { recursive: true, force: true })
@@ -718,7 +889,7 @@ describe('restoring removed worktrees', () => {
   it('finds the stale registration when the worktree listing exceeds maxOutputBytes', async () => {
     const root = await repo()
     ctx = await harness(root, { maxOutputBytes: 1_024 })
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const created = await ctx.worktrees.create(agent, { name: 'topic' })
     await ctx.workingDirectory.set(agent, root)
     for (let index = 0; index < 8; index++) await git(root, 'worktree', 'add', '--detach', join(root, '.agents/worktrees', `extra-${index}`))
@@ -734,7 +905,7 @@ describe('restoring removed worktrees', () => {
   it('creates a deleted branch again at its base commit, without the commits it had gained', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const created = await ctx.worktrees.create(agent, { name: 'topic' })
     await commitIn(created.path, 'later.txt')
     await commitIn(root, 'advanced.txt')
@@ -755,7 +926,7 @@ describe('restoring removed worktrees', () => {
   it('refuses a directory that exists before running any command', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const created = await ctx.worktrees.create(agent, { name: 'topic' })
     const spawn = vi.spyOn(ctx.subprocess, 'spawn')
 
@@ -769,7 +940,7 @@ describe('restoring removed worktrees', () => {
   it('rejects an unavailable recorded base before allocating files or removing registrations', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const path = join(root, '.agents/worktrees/vanished')
     const request: RestoreWorktreeRequest = { path, branch: 'vanished', baseCommit: 'f'.repeat(40), repositoryRoot: root }
     await expect(ctx.worktrees.restore(agent, request)).rejects.toMatchObject({
@@ -783,7 +954,7 @@ describe('restoring removed worktrees', () => {
   it.each([new Error('caller stopped'), 'caller stopped'])('retains cancellation reason %s when restoration is cancelled before its allocation starts', async (reason) => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const created = await ctx.worktrees.create(agent, { name: 'topic' })
     await rm(created.path, { recursive: true, force: true })
     const controller = new AbortController()
@@ -806,7 +977,7 @@ describe('restoring removed worktrees', () => {
   it('rejects a cancelled restoration, and every restoration after service disposal, before running any command', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const request: RestoreWorktreeRequest = {
       path: join(root, '.agents/worktrees/topic'), branch: 'topic', baseCommit: await git(root, 'rev-parse', 'HEAD'), repositoryRoot: root,
     }
@@ -830,7 +1001,7 @@ describe('restoration validation', () => {
   it.each(['outside', 'traversal', 'branch', 'unsafe-branch', 'commit', 'root', 'nested-root'] as const)('rejects invalid %s before mutating the repository', async (kind) => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const created = await ctx.worktrees.create(agent, { name: 'topic' })
     await rm(created.path, { recursive: true, force: true })
     const before = await git(root, 'worktree', 'list', '--porcelain')
@@ -854,7 +1025,7 @@ describe('restoration validation', () => {
   it('preserves a locked missing worktree registration', async () => {
     const root = await repo()
     ctx = await harness(root)
-    const agent = testAgent(ctx, root)
+    const agent = await testAgent(ctx, root)
     const created = await ctx.worktrees.create(agent, { name: 'topic' })
     await git(root, 'worktree', 'lock', created.path)
     await rm(created.path, { recursive: true, force: true })
@@ -870,7 +1041,7 @@ describe('restoration validation', () => {
 it('rejects a restore path redirected outside the pool by a symlink', async () => {
   const root = await repo()
   ctx = await harness(root)
-  const agent = testAgent(ctx, root)
+  const agent = await testAgent(ctx, root)
   const created = await ctx.worktrees.create(agent, { name: 'topic' })
   await rm(created.path, { recursive: true, force: true })
   const outside = join(root, 'outside')
@@ -889,7 +1060,7 @@ it('rejects a restore path redirected outside the pool by a symlink', async () =
 it('does not remove a registration when its directory reappears during restoration validation', async () => {
   const root = await repo()
   ctx = await harness(root)
-  const agent = testAgent(ctx, root)
+  const agent = await testAgent(ctx, root)
   const created = await ctx.worktrees.create(agent, { name: 'topic' })
   await rm(created.path, { recursive: true, force: true })
   const resolve = ctx.fs.resolve.bind(ctx.fs)

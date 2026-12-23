@@ -16,17 +16,17 @@ That arrangement made the default Token implementation part of the generic conne
 
 ### Independent authentication and equal Providers
 
-ConnectionAuthentication is an independent Service in the Connection package, registered as `connection.authentication` and accessed through `ctx.connection.authentication`. It owns credential-verifier registration and selection. Connection retains request-source policy, Peer creation, and RPC/Fetch operations; WebServer enforces route admission and supplies the selected Peer to handlers. Gateway and RemoteAccess authorize operations using that Peer.
+ConnectionAuthentication is an independent Service in the Connection package, registered as `connection:authentication` and accessed through `ctx.connection.authentication`. It owns credential-verifier registration and selection. Connection retains request-source policy, Peer creation, and RPC/Fetch operations; WebServer enforces route admission and supplies the selected Peer to handlers. Gateway and RemoteAccess authorize operations using that Peer.
 
 An AuthenticationProvider synchronously returns an existing live Peer or `undefined`. ConnectionAuthentication tries Providers in actual registration order and accepts the first live result. An ordinary refusal or ended Peer permits a later Provider to succeed; an exception also permits later success. With no success, ordinary refusal returns401 and a verification failure returns503. Request cancellation stops admission. This is one selection pass, not a priority or privilege ranking between credential kinds.
 
 | Access method | Credential implementation | Peer ownership |
 |---|---|---|
-| Web and API Token | The Token plugin verifies its process-token exchanges and signed Cookies | Browser v1 Cookies share a plugin-owned Peer; `/connect` v2 Cookies identify an existing independent API Peer |
+| Web and API Token | The Token plugin verifies its process-token exchanges and signed Cookies | With Device Hub mounted, each browser login has its own active Peer. `/connect` v2 Cookies identify an existing independent API Peer |
 | Desktop | The Desktop Provider verifies the private credential delivered over parent–Host IPC | One Peer belongs to the Provider for that owned Host process |
 | Remote | The same Provider interface accepts a product's invitation or pairing verifier | The product determines its own principal, credentials, and Peer lifetime; the Remote product itself is not implemented |
 
-The shared authentication extension is complete independently of the future Remote product. The [integration note](2026-11-07-browser-authentication-development.md) gives a typed Provider example and the route and event usage.
+The [Connection package](../../../../packages/client/connection/README.md#browser-authentication-and-request-trust) documents how authentication providers participate in request admission. Registering a provider does not grant access to a resource.
 
 ### Identity, authorization, and lifetime remain separate
 

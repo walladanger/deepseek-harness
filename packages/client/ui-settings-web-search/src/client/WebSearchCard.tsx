@@ -7,10 +7,10 @@
  * settings here shows no panel.
  */
 
-import { useRef, useState, type ReactNode } from 'react'
+import { useCallback, useRef, useState, type ReactNode } from 'react'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import {
-  Button, IconChevronDownOutlineRegular, Menu, SettingsForm, SettingsSecretField, SettingsValueField, Tag,
+  IconChevronDownOutlineRegular, Menu, type MenuRetry, useRetryMenu, SettingsForm, SettingsSecretField, SettingsValueField, Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { formLabels, type WebSearchSettingsLocaleKey } from './locales.ts'
@@ -54,8 +54,15 @@ function providerLabel(t: T, option: WebProviderOption): string {
  * @returns the one-liner, or the form.
  */
 export function WebSearchCard(props: WebSearchCardProps) {
-  const { t } = props
+  const { t, edit, resetField } = props
   const state = props.useWebSearchCard(snapshot => snapshot)
+  const editCount = useCallback((text: string) => { edit('count', text) }, [edit])
+  const resetCount = useCallback(() => { resetField('count') }, [resetField])
+  const editLegacyKey = useCallback((text: string) => { edit('legacyApiKey', text) }, [edit])
+  const editMessagesBaseUrl = useCallback((text: string) => { edit('messagesBaseURL', text) }, [edit])
+  const resetMessagesBaseUrl = useCallback(() => { resetField('messagesBaseURL') }, [resetField])
+  const editMaxUses = useCallback((text: string) => { edit('maxUses', text) }, [edit])
+  const resetMaxUses = useCallback(() => { resetField('maxUses') }, [resetField])
   if (props.view === 'summary') return t('description')
   const disabled = !state.writable || state.saving
   const menuDisabled = disabled || state.selectionBlocked
@@ -68,12 +75,12 @@ export function WebSearchCard(props: WebSearchCardProps) {
   // Automatic Search selection names no provider, so the page states which provider the Host runs.
   const searchAuto = search.auto && search.selected === AUTO_ID
   return (
-    <SettingsForm labels={formLabels(t)} state={state} onSave={props.save} onDiscard={props.discard}>
+    <SettingsForm flushStart labels={formLabels(t)} state={state} onSave={props.save} onDiscard={props.discard}>
       <section className={styles.section} aria-labelledby="plugin-config-web-search-section">
         <h4 id="plugin-config-web-search-section" className={styles.sectionTitle}>{t('searchSection')}</h4>
         <ProviderSelect id="plugin-config-web-search-provider" labelledBy="plugin-config-web-search-section" t={t}
           section={search} disabled={menuDisabled} field="searchProvider" onSelect={props.selectProvider}
-          providersFailed={state.providersFailed} onRetry={props.retryProviders}
+          providersFailed={state.providersFailed} providersRetrying={state.providersRetrying} onRetry={props.retryProviders}
           description={searchAuto ? t('searchAutoHint') : describe(search)}
           hint={search.kind === 'deepseek' || searchAuto
             ? <a className={styles.link} href={t('searchGuideUrl')} target="_blank" rel="noopener noreferrer">{t('searchGuide')}</a>
@@ -83,7 +90,7 @@ export function WebSearchCard(props: WebSearchCardProps) {
             <SettingsValueField id="plugin-config-web-search-count" label={t('count')} hint={t('countHint')} numeric
               overriddenLabel={t('overridden')} resetLabel={t('reset')} invalidLabel={t('invalidCount')} disabled={disabled}
               {...state.count}
-              onEdit={(text) => { props.edit('count', text) }} onReset={() => { props.resetField('count') }} />
+              onEdit={editCount} onReset={resetCount} />
             {state.searchBilling !== undefined && (
               <BillingField capability="search" t={t} billing={state.searchBilling} disabled={disabled}
                 onSelect={props.selectBilling} resolveText={props.resolveText} />
@@ -103,15 +110,15 @@ export function WebSearchCard(props: WebSearchCardProps) {
               disabled={!state.legacyKey.writable || state.saving} text={state.legacyKey.text}
               configured={state.legacyKey.configured}
               stateLabel={state.legacyKey.configured ? t('apiKeySet') : t('apiKeyUnsetApi')}
-              onEdit={(text) => { props.edit('legacyApiKey', text) }} />
+              onEdit={editLegacyKey} />
             <SettingsValueField id="plugin-config-web-search-endpoint" label={t('baseUrl')} hint={t('baseUrlHint', { path: '/messages' })}
               overriddenLabel={t('overridden')} resetLabel={t('reset')} invalidLabel={t('invalidNumber')} disabled={disabled}
               {...state.messagesBaseURL}
-              onEdit={(text) => { props.edit('messagesBaseURL', text) }} onReset={() => { props.resetField('messagesBaseURL') }} />
+              onEdit={editMessagesBaseUrl} onReset={resetMessagesBaseUrl} />
             <SettingsValueField id="plugin-config-web-search-max-uses" label={t('maxUses')} hint={t('maxUsesHint')} numeric
               overriddenLabel={t('overridden')} resetLabel={t('reset')} invalidLabel={t('invalidMaxUses')} disabled={disabled}
               {...state.maxUses}
-              onEdit={(text) => { props.edit('maxUses', text) }} onReset={() => { props.resetField('maxUses') }} />
+              onEdit={editMaxUses} onReset={resetMaxUses} />
           </div>
         )}
       </section>
@@ -119,7 +126,7 @@ export function WebSearchCard(props: WebSearchCardProps) {
         <h4 id="plugin-config-web-fetch-section" className={styles.sectionTitle}>{t('fetchSection')}</h4>
         <ProviderSelect id="plugin-config-web-fetch-provider" labelledBy="plugin-config-web-fetch-section" t={t}
           section={fetch} disabled={menuDisabled} field="fetchProvider" onSelect={props.selectProvider}
-          providersFailed={state.providersFailed} onRetry={props.retryProviders}
+          providersFailed={state.providersFailed} providersRetrying={state.providersRetrying} onRetry={props.retryProviders}
           description={describe(fetch)} hint={fetch.kind === 'plugin' ? t('pluginProviderHint') : undefined} />
         {state.fetchBilling !== undefined && (
           <div className={styles.panel}>
@@ -147,6 +154,7 @@ function Dropdown(props: {
   id: string
   /** Id of the element whose text names the menu. */
   labelledBy: string
+  retry?: MenuRetry
   items: readonly { id: string; label: string }[]
   selectedId: string
   /** The label the button shows for the current value. */
@@ -156,10 +164,18 @@ function Dropdown(props: {
   onSelect: (id: string) => void
 }) {
   const [open, setOpen] = useState(false)
+  const { onSelect, selectedId } = props
   const trigger = useRef<HTMLButtonElement>(null)
   // A disabled menu stays closed even if it was open when the lock arrived.
   const shown = open && !props.disabled
   const valueId = `${props.id}-value`
+  const closeMenu = useCallback(() => { setOpen(false) }, [])
+  const selectEntry = useCallback((id: string) => {
+    trigger.current?.focus({ preventScroll: true })
+    setOpen(false)
+    if (id !== selectedId) onSelect(id)
+  }, [onSelect, selectedId])
+  const menu = useRetryMenu(props.items, selectEntry, props.retry)
   const anchor = (
     <button ref={trigger} id={props.id} type="button" className={styles.selector}
       aria-haspopup="menu" aria-expanded={shown} aria-labelledby={`${props.labelledBy} ${valueId}`} disabled={props.disabled}
@@ -171,14 +187,9 @@ function Dropdown(props: {
   return (
     <Menu
       open={shown}
-      onClose={() => { setOpen(false) }}
-      items={props.items}
+      onClose={closeMenu}
+      {...menu}
       selectedId={props.selectedId}
-      onSelect={(id) => {
-        trigger.current?.focus({ preventScroll: true })
-        setOpen(false)
-        if (id !== props.selectedId) props.onSelect(id)
-      }}
       portal
       autoFocus
       minWidthFromAnchor
@@ -216,9 +227,13 @@ function BillingField(props: {
   onSelect: WebSearchCardFace['selectBilling']
   resolveText: WebSearchCardFace['resolveText']
 }) {
-  const { t, billing, capability } = props
+  const { t, billing, capability, onSelect } = props
   const id = `plugin-config-web-${capability}-billing`
   const labelId = `${id}-label`
+  const selectBilling = useCallback((mode: string) => {
+    /* v8 ignore next */
+    onSelect(capability, BILLINGS.find(entry => entry === mode) ?? billing.value)
+  }, [billing.value, capability, onSelect])
   return (
     <div className={styles.panelField}>
       <div className={styles.panelHead}>
@@ -233,30 +248,15 @@ function BillingField(props: {
         selectedId={billing.value} valueLabel={t(BILLING_COPY[billing.value].nameKey)}
         disabled={props.disabled || billing.advancedOverride.length > 0}
         // The menu offers only BILLINGS entries, so the fallback never applies.
-        /* v8 ignore next */
-        onSelect={(mode) => { props.onSelect(capability, BILLINGS.find(entry => entry === mode) ?? billing.value) }} />
+        onSelect={selectBilling} />
       <p className={styles.hint}>{t(BILLING_COPY[billing.value].hintKey)}</p>
     </div>
   )
 }
 
 /**
- * A notice that a list could not be read, with a retry.
- * @param props - the notice copy, the retry label, and the retry callback.
- * @returns the status line.
- */
-function ReadFailure(props: { message: string; retry: string; onRetry: () => void }) {
-  return (
-    <div className={styles.notice} role="status">
-      <span>{props.message}</span>
-      <Button variant="outline" size="sm" onClick={props.onRetry}>{props.retry}</Button>
-    </div>
-  )
-}
-
-/**
  * One section's provider menu, with the selected provider's description and
- * the page's own line about it below, and a notice with a retry while the provider list could not be read.
+ * the page's own line about it below, and a retry in the menu when the provider list could not be read.
  * @param props - the control id, the id of the section title naming it, the section state, the selection callback, and the list read state.
  * @returns the labelled menu.
  */
@@ -275,22 +275,28 @@ function ProviderSelect(props: {
   hint: ReactNode
   /** Whether the latest provider list read failed. */
   providersFailed: boolean
+  providersRetrying: boolean
   onRetry: WebSearchCardFace['retryProviders']
 }) {
-  const { t, section } = props
+  const { t, section, field, onSelect } = props
   const current = section.options.find(option => option.id === section.selected)
   const items = [
     ...section.auto ? [{ id: AUTO_ID, label: t('providerAuto') }] : [],
     ...section.options.map(option => ({ id: option.id, label: providerLabel(t, option) })),
   ]
+  const selectProvider = useCallback((id: string) => {
+    onSelect(field, id)
+  }, [field, onSelect])
   return (
     <div className={styles.field}>
       <Dropdown id={props.id} labelledBy={props.labelledBy} items={items} selectedId={section.selected}
         valueLabel={current === undefined ? t('providerAuto') : providerLabel(t, current)} disabled={props.disabled}
-        onSelect={(id) => { props.onSelect(props.field, id) }} />
+        onSelect={selectProvider} retry={{
+          failed: props.providersFailed, loading: props.providersRetrying, onRetry: props.onRetry,
+          message: t('providersFailed'), retryLabel: t('retry'), loadingLabel: t('providersLoading'),
+        }} />
       {props.description !== undefined && <p className={styles.hint}>{props.description}</p>}
       {props.hint !== undefined && <p className={styles.hint}>{props.hint}</p>}
-      {props.providersFailed && <ReadFailure message={t('providersFailed')} retry={t('retry')} onRetry={props.onRetry} />}
     </div>
   )
 }

@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto'
 import { appendFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
+import { desktopPublishTargetSchema, desktopReleaseQualification } from '@deepseek-ai/dsh-desktop-publisher/desktop-publish-targets.ts'
 import { z } from 'zod'
 import { readDesktopPublishConfig, readDesktopUploadCredentials, requireDesktopEdgeOneZoneId } from '@deepseek-ai/dsh-desktop-publisher/desktop-publish-config.ts'
 import { desktopReleasesRoot } from './retain-desktop-ci.ts'
@@ -13,13 +14,13 @@ import { createDesktopPublicationRecord, wasDesktopAttemptPublished, withDesktop
 import { publishDesktopRelease, type DesktopPublishTransport } from '@deepseek-ai/dsh-desktop-publisher/desktop-publish.ts'
 import { desktopPublicationFailure } from '@deepseek-ai/dsh-desktop-publisher/desktop-publication-failure.ts'
 import { desktopPublicationSummary } from './desktop-publication-summary.ts'
-import { publishDesktopTag } from './desktop-publish-tag.ts'
 import { websiteApproval } from '@deepseek-ai/dsh-desktop-publisher/publish-website-ci.ts'
 import { desktopPublishQualificationError } from '@deepseek-ai/dsh-desktop-publisher/desktop-publish-qualification.mjs'
 
+const deploymentEnvironmentSchema = z.enum(['desktop-test', 'desktop-production', 'desktop-production-nightly'])
 const routeSchema = z.object({ runId: z.string(), attempt: z.string(), commit: z.string(), runnerName: z.string(),
-  sourceRef: z.string(), channel: z.enum(['nightly', 'stable']),
-  target: z.enum(['mac-arm64', 'mac-x64', 'win-x64']), preset: z.enum(['test', 'production']) })
+  deploymentEnvironment: deploymentEnvironmentSchema.optional(), sourceRef: z.string(), channel: z.enum(['nightly', 'stable', 'develop']),
+  target: desktopPublishTargetSchema, preset: z.enum(['test', 'production']) })
 
 function booleanEnv(env: NodeJS.ProcessEnv, name: string): boolean {
   const value = env[name]
@@ -31,15 +32,16 @@ function booleanEnv(env: NodeJS.ProcessEnv, name: string): boolean {
 function selectedPublishChannels(
   env: NodeJS.ProcessEnv,
   uploadWebsite: boolean,
-  rollbackChannel: 'nightly' | 'stable' | undefined,
-): readonly ('nightly' | 'stable')[] {
+  rollbackChannel: 'nightly' | 'stable' | 'develop' | undefined,
+): readonly ('nightly' | 'stable' | 'develop')[] {
   if (rollbackChannel !== undefined) return [rollbackChannel]
   const channels = [
     ...(booleanEnv(env, 'DESKTOP_PUBLISH_STABLE') ? ['stable' as const] : []),
+    ...(booleanEnv(env, 'DESKTOP_PUBLISH_DEVELOP') ? ['develop' as const] : []),
     ...(booleanEnv(env, 'DESKTOP_PUBLISH_NIGHTLY') ? ['nightly' as const] : []),
   ]
   if (channels.length === 0 && !uploadWebsite) {
-    throw new Error('desktop publish: select publish_stable, publish_nightly, or upload_website')
+    throw new Error('desktop publish: select publish_stable, publish_develop, publish_nightly, or upload_website')
   }
   return channels
 }
@@ -54,7 +56,7 @@ function selectedPublishChannels(
 export async function prepareDesktopPublication(
   env: NodeJS.ProcessEnv,
   verifySignatures = verifyRetainedDesktopSignatures,
-  options: { readonly rollbackChannel?: 'nightly' | 'stable' } = {},
+  options: { readonly rollbackChannel?: 'nightly' | 'stable' | 'develop' } = {},
 ) {
   const percentage = env.DESKTOP_STAGING_PERCENTAGE?.trim() || ''
   if (percentage !== '' && (!/^\d+$/u.test(percentage) || Number(percentage) > 100)) {
@@ -71,6 +73,7 @@ export async function prepareDesktopPublication(
   const root = desktopReleasesRoot(env)
   const manifest = await verifyRetainedDesktopRelease(root, route.runId, route.attempt)
   const source = manifest.source
+  if (uploadWebsite && source.channel !== 'stable') throw new Error('desktop website: installer must be built for stable')
   if (source.repository !== env.GITHUB_REPOSITORY || source.runnerName !== route.runnerName || source.target !== route.target
     || (options.rollbackChannel === undefined && source.channel !== route.channel)
     || source.sourceRef !== route.sourceRef || source.commit !== route.commit
@@ -79,7 +82,7 @@ export async function prepareDesktopPublication(
   }
   const diagnostic = desktopPublishQualificationError(source.qualification)
   if (diagnostic) throw new Error(diagnostic)
-  if (source.qualification !== (source.target === 'win-x64' ? 'signed' : 'notarized')) throw new Error('desktop publish: package qualification does not match its platform')
+  if (source.qualification !== desktopReleaseQualification(source.target)) throw new Error('desktop publish: package qualification does not match its platform')
   const config = await readDesktopPublishConfig(env.DSH_PACKAGING_CONFIG_DIR!, source.preset)
   const directory = retainedDesktopPath(root, route.runId, route.attempt)
   const environment = source.preset === 'test'
@@ -109,23 +112,21 @@ export async function prepareDesktopPublication(
 }
 
 /**
- * Publish each selected target channel sequentially under its own lock, journal, and production tag check.
+ * Publish each selected target channel sequentially under its own lock and journal.
  * @param prepared Validated publication context from {@link prepareDesktopPublication}.
- * @param env Actions environment providing actor, summary, output, and tag token settings.
- * @param dependencies COS transport factory, tag publisher, and phase tracker; tests inject local doubles.
- * @returns Nothing after all selected channels complete; sets exitCode 1 when a published channel leaves a tag pending.
+ * @param env Actions environment providing actor, summary and output settings.
+ * @param dependencies COS transport factory and phase tracker; tests inject local doubles.
+ * @returns Nothing after all selected channels complete.
  */
 export async function executeDesktopChannelPublications(
   prepared: Awaited<ReturnType<typeof prepareDesktopPublication>>,
   env: NodeJS.ProcessEnv,
   dependencies: {
     readonly createTransport: (plan: typeof prepared.plans[number]['plan']) => DesktopPublishTransport
-    readonly createTag?: typeof publishDesktopTag
     readonly onPhase?: (phase: string) => void
   },
 ): Promise<void> {
   const { route, manifest, plans, root, stagingPercentage } = prepared
-  const createTag = dependencies.createTag ?? publishDesktopTag
   const setPhase = dependencies.onPhase ?? (() => {})
   const recordsRoot = join(dirname(root), 'upload-records')
   const directories: string[] = []
@@ -146,38 +147,21 @@ export async function executeDesktopChannelPublications(
         await appendFile(env.GITHUB_OUTPUT,
           `record=${journal.directory}\nrecords<<EOF\n${directories.map(dir => `${dir}/`).join('\n')}\nEOF\n`)
       }
-      let status: 'complete' | 'failed' | 'published-tag-pending' = 'failed'
+      let status: 'complete' | 'failed' = 'failed'
       try {
         phase = `remote object reconciliation and publication (${channel})`
         setPhase(phase)
-        const tag = async () => {
-          await createTag(manifest.source.repository, plan.version, route.commit, env.DESKTOP_TAG_TOKEN || '')
-        }
-        const result = published
-          ? await (async () => {
-            await journal.record({ type: 'feeds-complete' })
-            if (plan.environment === 'production') {
-              try { await tag() } catch (cause) {
-                await journal.record({ type: 'tag-pending' })
-                return { status: 'published-tag-pending' as const, cause }
-              }
-            }
-            await journal.record({ type: 'complete' })
-            return { status: 'complete' as const }
-          })()
-          : await publishDesktopRelease(plan, {
+        if (published) {
+          await journal.record({ type: 'feeds-complete' })
+          await journal.record({ type: 'complete' })
+        } else {
+          await publishDesktopRelease(plan, {
             transport: dependencies.createTransport(plan), record: event => journal.record(event),
-            tag,
           })
-        status = result.status
+        }
+        status = 'complete'
         if (env.GITHUB_STEP_SUMMARY) await appendFile(env.GITHUB_STEP_SUMMARY,
           `\nDesktop publication (${channel}): **${status}**\n\n${plan.target} ${plan.version}\n\nSource: ${route.runId}, attempt ${route.attempt}\n`)
-        if (result.status === 'published-tag-pending') {
-          const failure = desktopPublicationFailure(result.cause, 'release tag creation')
-          await journal.record({ type: 'failed', failure })
-          process.stderr.write(`${JSON.stringify(failure)}\n`)
-          process.exitCode = 1
-        }
       } catch (error) {
         await journal.record({ type: 'failed', failure: desktopPublicationFailure(error, phase) })
         throw error
@@ -213,13 +197,11 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === import.meta.fi
         ].join('\n'))
       }
       if (env.GITHUB_STEP_SUMMARY && !env.DESKTOP_APPROVED_PACKAGE) await appendFile(env.GITHUB_STEP_SUMMARY,
-        await desktopPublicationSummary(manifest.source, plans, approval, uploadWebsite, config.bucket))
-      if (env.GITHUB_OUTPUT && config.githubApp) await appendFile(env.GITHUB_OUTPUT,
-        `app-client-id=${config.githubApp.clientId}\napp-key-file=${config.githubApp.privateKeyFile}\n`)
+        await desktopPublicationSummary(manifest.source, plans, approval, uploadWebsite,
+          deploymentEnvironmentSchema.parse(route.deploymentEnvironment), config.bucket))
       process.stdout.write(`desktop publish: verified ${route.target} ${manifest.source.version}; no credentials read or COS requests made\n`)
     } else {
       if (!channelsRequested) throw new Error('desktop publish: no update channel selected for COS feed publication')
-      if (route.preset === 'production' && !env.DESKTOP_TAG_TOKEN) throw new Error('desktop publish: GitHub App token is required before production upload')
       phase = 'upload credential loading'
       const credentials = await readDesktopUploadCredentials(config)
       await executeDesktopChannelPublications(prepared, env, {

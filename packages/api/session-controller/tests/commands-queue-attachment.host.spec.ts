@@ -10,16 +10,17 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { createUserMessage, type MessageId } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
-import SessionStore, {
-  Session, type SessionId, SessionLogOffset,
+import {
+  type SessionId, SessionLogOffset,
 } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import { snapshotSubagentDescriptor, SUBAGENT_DESCRIPTOR_VERSION } from '@deepseek-ai/dsh-subagent'
 import { subagentIdentityProjectionDefinition } from '@deepseek-ai/dsh-subagent/src/projection.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { ApiSessionAgentController } from '../src/agent.ts'
 import { SessionCommandController } from '../src/commands.ts'
-import { unsupportedModel, createInboxStub } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { MemorySessionDataService, unsupportedModel, createInboxStub, createLiveSession, createUnpublishedSession, registerTestAgent } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { installSessionReadTestServices } from './test-remote.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -36,18 +37,20 @@ async function commandHarness(
   agent: Agent
   inbox: Inbox
   steer: ReturnType<typeof vi.fn>
+  wake: ReturnType<typeof vi.fn>
   cancel: ReturnType<typeof vi.fn>
   resolveAgent: ReturnType<typeof vi.fn>
 }> {
   const ctx = new Context()
   await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(TypertRegistry)
   await installSessionReadTestServices(ctx)
   await ctx.sessionProjections.register(subagentIdentityProjectionDefinition)
   const sessionId = brandString<SessionId>('commands-session')
-  const ancestor = Session.create(brandString<SessionId>('ancestor'))
+  const ancestor = await createUnpublishedSession(ctx, { id: brandString<SessionId>('ancestor') })
   ancestor.append('subagent/descriptor', snapshotSubagentDescriptor({
     mode: 'continuable', provider: 'test', label: 'ancestor',
   }))
@@ -58,7 +61,8 @@ async function commandHarness(
   const lineage = childMode === 'seeded-continuable' || childMode === 'seed-only'
     ? ancestor.snapshotEvents()
     : undefined
-  const session = ctx.sessions.create(sessionId, {
+  const session = await createLiveSession(ctx, {
+    id: sessionId,
     ...lineage === undefined ? {} : { seed: lineage, inheritedEventCount: SessionLogOffset(lineage.length) },
     meta: {
       cwd: '/workspace',
@@ -86,6 +90,7 @@ async function commandHarness(
   }
   const inbox = createInboxStub()
   const steer = vi.fn((message: UserMessage) => { inbox.append('next-step', message) })
+  const wake = vi.fn()
   const cancel = vi.fn()
   const agent = {
     id: session.id,
@@ -94,6 +99,7 @@ async function commandHarness(
     runMaintenance: async () => { throw new Error('unexpected maintenance') },
     send: vi.fn(),
     inject: vi.fn(),
+    wake,
     session,
     model: unsupportedModel(),
     inbox,
@@ -103,7 +109,7 @@ async function commandHarness(
     followup: vi.fn(),
     cancel,
   } satisfies Agent
-  await ctx.agents.register(agent)
+  await registerTestAgent(ctx, agent)
   ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [] } as never)
   ctx.provide('agentDefaultModel', {
     currentSelection: () => ({ provider: 'fixture', model: 'fixture-model' }),
@@ -120,6 +126,7 @@ async function commandHarness(
     agent,
     inbox,
     steer,
+    wake,
     cancel,
     resolveAgent,
   }
@@ -146,6 +153,7 @@ describe('Session queue commands', () => {
   it('preserves the cold Agent resolver rejection', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     const error = new RemoteError('session/agent-busy', 'owned by a child', { reason: 'subagent-owned' })
@@ -310,6 +318,19 @@ describe('Session queue commands', () => {
     await ctx.fiber.dispose()
   })
 
+  it('fails the ownership check with the thrown value of a stopped subagent unit', async () => {
+    const { ctx, controller, agent, inbox } = await commandHarness('continuable')
+    const queued = createUserMessage({ content: [{ type: 'text', text: 'queued' }], source: { kind: 'user' } })
+    inbox.append('next-turn', queued)
+    const failure = new Error('subagent unit stopped')
+    vi.spyOn(ctx.sessionProjections, 'getProjections').mockReturnValue({ asOfSeq: -1, values: {}, meta: {}, error: failure })
+    await expect(controller.updateQueue({
+      sessionId: agent.id, itemId: queued.id, action: { kind: 'remove' },
+    })).rejects.toBe(failure)
+    expect(inbox.nextTurn).toEqual([queued])
+    await ctx.fiber.dispose()
+  })
+
   it('keeps one-shot, seed-only, missing, and malformed child descriptors behind the ownership fence', async () => {
     for (const mode of ['one-shot', 'seed-only', 'unknown', 'corrupt'] as const) {
       const { ctx, controller, agent, inbox } = await commandHarness(mode)
@@ -323,6 +344,39 @@ describe('Session queue commands', () => {
       expect(inbox.nextTurn).toEqual([queued])
       await ctx.fiber.dispose()
     }
+  })
+
+  it('wakes an ordinary or continuable child agent to resume pending queue items', async () => {
+    const { ctx, controller, agent, inbox, wake, resolveAgent } = await commandHarness()
+    // Empty inbox delegates to agent.wake() (a no-op on the driver) and resolves idempotently.
+    expect(await controller.resumeQueue({ sessionId: agent.id })).toEqual({ accepted: true })
+    expect(wake).toHaveBeenCalledTimes(1)
+
+    const queued = createUserMessage({ content: [{ type: 'text', text: 'queued' }], source: { kind: 'user' } })
+    inbox.append('next-turn', queued)
+    expect(await controller.resumeQueue({ sessionId: agent.id })).toEqual({ accepted: true })
+    expect(wake).toHaveBeenCalledTimes(2)
+
+    // Cold resolution path and missing session error.
+    vi.spyOn(ctx.agents, 'get').mockReturnValueOnce(undefined).mockReturnValueOnce(undefined)
+    expect(await controller.resumeQueue({ sessionId: agent.id })).toEqual({ accepted: true })
+    expect(resolveAgent).toHaveBeenCalledWith(agent.id)
+    expect(wake).toHaveBeenCalledTimes(3)
+    await expectFailure(controller.resumeQueue({ sessionId: brandString<SessionId>('missing') }), 'session/not-found')
+    await ctx.fiber.dispose()
+
+    // Continuable child is allowed; one-shot child is blocked behind the ownership fence.
+    const child = await commandHarness('continuable')
+    child.inbox.append('next-step', createUserMessage({ content: [{ type: 'text', text: 'pending' }], source: { kind: 'user' } }))
+    expect(await child.controller.resumeQueue({ sessionId: child.agent.id })).toEqual({ accepted: true })
+    expect(child.wake).toHaveBeenCalledOnce()
+    await child.ctx.fiber.dispose()
+
+    const oneShot = await commandHarness('one-shot')
+    oneShot.inbox.append('next-turn', createUserMessage({ content: [{ type: 'text', text: 'blocked' }], source: { kind: 'user' } }))
+    await expectFailure(oneShot.controller.resumeQueue({ sessionId: oneShot.agent.id }), 'session/agent-busy')
+    expect(oneShot.wake).not.toHaveBeenCalled()
+    await oneShot.ctx.fiber.dispose()
   })
 })
 

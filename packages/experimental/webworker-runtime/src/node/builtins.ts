@@ -1,25 +1,8 @@
 /**
- * The Node-compatibility table, in one place. Two consumers share it, and they
- * must resolve to the same module instances:
- *   - the worker vite build aliases these specifiers for code bundled statically
- *     into the worker (vendored loader, Connection, …);
- *   - the worker module loader answers `require('node:fs')` from VFS-loaded
- *     modules out of this table, before bare-name resolution.
- * Anything absent here fails loudly at resolution instead of resolving to an
- * empty module. `process` is deliberately absent: the worker host installs that
- * global itself and fills it into this table at assembly time.
- *
- * Import paths carry the classification: `./implemented/<module>.ts` backs the
- * module's real semantics over a worker data source, while `./mock/<module>.ts`
- * is a structural placeholder whose calls report the missing capability. File
- * names match their Node module specifiers exactly, nesting included.
- *
- * Every value is a {@link StaticModuleFactory}, so the loader reads a table
- * entry only when a `require` names that specifier. What a factory defers is the
- * table read, not module evaluation: each one answers a namespace object of the
- * static ESM graph below, which the worker bundle evaluates at load like any
- * other import. Deferring a shim's own start-up cost therefore belongs inside
- * that shim, on the path that first needs it.
+ * Vite aliases and VFS require must expose the same Node module instances. Factories defer table lookup
+ * only. Static imports still run at startup, so each shim must defer its own expensive work. Assembly
+ * supplies process.
+ * @see [Use this package](../../README.md#use-this-package)
  */
 import * as nodeAssertStrict from './builtin_modules/implemented/assert/strict.ts'
 import * as nodeAsyncHooks from './builtin_modules/implemented/async_hooks.ts'
@@ -49,6 +32,7 @@ import * as nodeNet from './builtin_modules/mock/net.ts'
 import * as nodeSqlite from './builtin_modules/mock/sqlite.ts'
 import * as nodeVm from './builtin_modules/mock/vm.ts'
 import * as nodeRepl from './builtin_modules/mock/repl.ts'
+import * as nodeV8 from './builtin_modules/mock/v8.ts'
 import * as nodeWorkerThreads from './builtin_modules/mock/worker_threads.ts'
 import * as systemFlock from './external_packages/node-addon-system-flock.ts'
 import * as koffi from './external_packages/koffi.ts'
@@ -95,6 +79,7 @@ const BUILTINS: Record<string, StaticModuleFactory> = {
   url: () => nodeUrl,
   util: () => nodeUtil,
   'util/types': () => nodeUtilTypes,
+  v8: () => nodeV8,
   vm: () => nodeVm,
   worker_threads: () => nodeWorkerThreads,
   zlib: () => nodeZlib,

@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { expect, it } from 'vitest'
@@ -7,6 +7,11 @@ import { verifyDesktopRuntime, writeDesktopRuntime } from '../src/runtime-tree.t
 import { runtimeFixture } from './runtime-fixture.ts'
 
 const windows = { platform: 'win32' as const, arch: 'x64' }
+
+it.each(['sharp', '@img/sharp-linux-x64', 'plugin/node_modules/@img/sharp-libvips-linux-x64'])('replaces %s only in the Linux x64 payload', (path) => {
+  expect(desktopRuntimeFileExclusion(path, { platform: 'linux', arch: 'x64' }, 'linux-x64-glibc')).toBeDefined()
+  expect(desktopRuntimeFileExclusion(path, windows, 'win32-x64')).toBeUndefined()
+})
 
 it('omits development artifacts while preserving executable modules, assets and license files', async () => {
   const root = mkdtempSync(join(tmpdir(), 'desktop-file-policy-'))
@@ -95,6 +100,36 @@ it('retains native prebuilds for the selected macOS architecture', () => {
   expect(desktopRuntimeFileExclusion('node-pty/prebuilds/darwin-arm64/pty.node', mac, 'darwin-arm64')).toBeUndefined()
   expect(desktopRuntimeFileExclusion('node-pty/prebuilds/darwin-x64/pty.node', mac, 'darwin-arm64')).toBeDefined()
   expect(desktopRuntimeFileExclusion('node-pty/prebuilds/win32-x64/conpty.node', mac, 'darwin-arm64')).toBeDefined()
+})
+
+it.each(['arm64', 'x64'])('copies only the %s Computer Use helper from a dual-architecture provider', (arch) => {
+  const root = mkdtempSync(join(tmpdir(), 'desktop-cua-policy-'))
+  try {
+    const source = join(root, 'source')
+    const output = join(root, 'output')
+    const bin = '@deepseek-ai/dsh-cua-macos/native/bin'
+    const files = ['current.json', 'generation/DSH Computer Use.app/Contents/MacOS/dsh-cua-native',
+      'generation/DSH Computer Use.app/Contents/Helpers/dsh-app-cast-helper']
+    for (const cpu of ['arm64', 'x64']) {
+      for (const file of files) {
+        const path = join(source, bin, `darwin-${cpu}`, file)
+        mkdirSync(join(path, '..'), { recursive: true })
+        writeFileSync(path, `${cpu}/${file}`)
+      }
+    }
+    const target = { platform: 'darwin' as const, arch }
+    cpSync(source, output, {
+      recursive: true, dereference: true,
+      filter: path => desktopRuntimeFileExclusion(relative(source, path), target, `darwin-${arch}`) === undefined,
+    })
+    expect(readdirSync(join(source, bin)).sort()).toEqual(['darwin-arm64', 'darwin-x64'])
+    expect(readdirSync(join(output, bin))).toEqual([`darwin-${arch}`])
+    for (const file of files) {
+      expect(readFileSync(join(output, bin, `darwin-${arch}`, file), 'utf8')).toBe(`${arch}/${file}`)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 it.each([

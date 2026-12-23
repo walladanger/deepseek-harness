@@ -1,5 +1,5 @@
 /** Desktop Platform viewport; the native child owns remote content and credentials. */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button, IconChevronLeftOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { PlatformPage } from './platform-pages.ts'
@@ -50,7 +50,8 @@ function PlatformLayer({ bridge, page, backLabel, loadingLabel, failureLabel, re
     const previousFocus = document.activeElement as HTMLElement | null
     // The layer's portal wrapper is the body child that stays interactive.
     const background = Array.from(document.body.children as HTMLCollectionOf<HTMLElement>)
-      .filter(element => !element.contains(layer.current)).map(element => acquireOverlayInert(element))
+      .filter(element => !element.contains(layer.current) && !element.hasAttribute('data-window-controls'))
+      .map(element => acquireOverlayInert(element))
     back.current?.focus()
     return () => {
       for (const release of background) release()
@@ -80,6 +81,7 @@ function PlatformLayer({ bridge, page, backLabel, loadingLabel, failureLabel, re
       })
     }
   }, [bridge, page, attempt])
+  const retry = useCallback((): void => { setAttempt(value => value + 1) }, [])
   return <div ref={layer} className={css.overlay} role="dialog" aria-modal="true" aria-label={backLabel}
     data-shortcut-modal="platform">
     <header className={css.header} data-window-drag>
@@ -94,7 +96,7 @@ function PlatformLayer({ bridge, page, backLabel, loadingLabel, failureLabel, re
       {status !== 'loaded' && <div className={css.status} role="status" aria-label={status === 'loading' ? loadingLabel : undefined}>
         {status === 'failed' ? <>
           <span className={css.failure}>{failureLabel}</span>
-          <Button variant="outline" className={css.retry} onClick={() => { setAttempt(value => value + 1) }}>{retryLabel}</Button>
+          <Button variant="outline" className={css.retry} onClick={retry}>{retryLabel}</Button>
         </> : <span className={css.spinner} aria-hidden="true" />}
       </div>}
     </div>

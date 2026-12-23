@@ -1,25 +1,16 @@
 /**
- * The registration boundary between a sandboxed host half and the real runtime: ParameterSchemaSpec
- * normalization + validation with teaching errors, the marker-guarded `harness.defineTool` /
- * `harness.registerTool` pair, the `harness.handle` invoke-handler normalizer, the SANDBOX CONTEXT
- * FAÇADE a running plugin's `apply` receives in place of the real `ctx`, and the plugin-shape
- * helpers the run lifecycle narrows sandbox return values with. The façade is a whitelist of
- * lifecycle-safe verbs and declared services; framework internals and context-valued service
- * returns are denied.
- *
- * VM-realm schemas and canonical values are rebuilt as host objects, while rendered content and
- * presentation metadata are shape-checked before entering the registry. Common JSON-Schema spellings are normalized when they
- * have one meaning; invalid vocabulary fails during registration with a teaching error.
+ * Limits Host plugin access to allowed operations and declared services. Reject context-valued returns,
+ * rebuild VM values in the Host realm and validate schemas and presentation data before registration.
+ * @see [Trust stance](../README.md#trust-stance)
  * @module @deepseek-ai/dsh-cordis-host-runner/guard
  */
 
-import { Context } from '@deepseek-ai/cordis'
+import { Context, normalizeServiceName } from '@deepseek-ai/cordis'
 import type { Plugin } from '@deepseek-ai/cordis'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import { assertSupportedJsonSchema, defineTool, projectToolSchema } from '@deepseek-ai/dsh-tools'
-import { toolErrorMessage } from '@deepseek-ai/dsh-tools/pipeline'
 import type { ToolDefinition, ToolExecution } from '@deepseek-ai/dsh-tools'
-import { HarnessError } from '@deepseek-ai/dsh-error'
+import { errorMessage, HarnessError } from '@deepseek-ai/dsh-error'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 
@@ -583,7 +574,7 @@ function keepsIdentity(error: unknown, signal: AbortSignal): boolean {
  * another realm, so their fields are read structurally rather than through `instanceof`.
  */
 function pluginToolFailure(error: unknown): PluginToolError {
-  const message = toolErrorMessage(error)
+  const message = errorMessage(error)
   let code: unknown
   try {
     code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined
@@ -601,7 +592,7 @@ function pluginToolFailure(error: unknown): PluginToolError {
  * {@link PluginToolError} `PLUGIN_TOOL_INVALID_RESULT` instead of poisoning the session log, and a
  * value thrown by `execute` fails it with `PLUGIN_TOOL_FAILED` unless it is a `HarnessError` or
  * the caller's cancellation.
- * @param options - the standard `defineTool` options without `guidance`; `parameters` may be the
+ * @param options - the standard `defineTool` options without `guidance` or `host`; `parameters` may be the
  *   ParameterSchemaSpec DSL or a JSON-Schema-style wrapper.
  * @returns the marker-tagged definition `harness.registerTool` (and the guarded `ctx.tools.register`) accepts.
  */
@@ -609,6 +600,9 @@ export function sandboxDefineTool(options: unknown): ToolDefinition {
   if (!isPlainRecord(options)) throw new Error('harness.defineTool options must be an object')
   if (options.guidance !== undefined) {
     throw new Error('harness.defineTool does not accept guidance; describe the tool in its description and parameter descriptions')
+  }
+  if (options.host !== undefined) {
+    throw new Error('harness.defineTool does not accept host; a runtime-written tool runs only on this host')
   }
   const normalized = normalizeParameterSchemaSpec(options.parameters)
   if (!isPlainRecord(options.output)) {
@@ -652,7 +646,7 @@ export function sandboxDefineTool(options: unknown): ToolDefinition {
         return cloneJson(result, 'harness.defineTool execute result') as JsonValue
       } catch (error) {
         // Getters and Proxy traps on the returned value run during the clone and may throw any value.
-        throw new PluginToolError(toolErrorMessage(error), 'PLUGIN_TOOL_INVALID_RESULT', { cause: error })
+        throw new PluginToolError(errorMessage(error), 'PLUGIN_TOOL_INVALID_RESULT', { cause: error })
       }
     },
   })
@@ -780,7 +774,8 @@ function guardedService(service: object, name: string, reportFailure: (error: Er
  * name-keyed map on the fiber before `apply` runs (`{ bash: null, tools: null }`),
  * so the gate just reads that map's keys. A host half may reach only the services
  * it declared — that is what lets cordis park it when a declared provider
- * goes away.
+ * goes away. Cordis normalizes those keys (P19), so a lookup normalizes the
+ * requested name the same way before comparing.
  */
 function declaredInjects(ctx: Context): Set<string> {
   return new Set(Object.keys(ctx.fiber.inject))
@@ -813,7 +808,7 @@ function sandboxContext(ctx: Context, reportFailure: (error: Error) => void): Co
   // is the façade's own API on either path.
   const readService = (name: string, requireDeclaration: boolean): unknown => {
     if (name === 'tools') return tools
-    if (requireDeclaration && !declared.has(name)) return denyRead(name)
+    if (requireDeclaration && !declared.has(normalizeServiceName(name))) return denyRead(name)
     const service = denyContext(ctx.get(name), name, reportFailure)
     if (service === null || (typeof service !== 'object' && typeof service !== 'function')) return service
     return guardedService(service, name, reportFailure)
@@ -851,7 +846,8 @@ function sandboxContext(ctx: Context, reportFailure: (error: Error) => void): Co
     // (whether or not currently live). Does not resolve/wrap — no throw.
     has: (_target, prop) => prop === 'tools' || prop === 'get'
       || (typeof prop === 'string'
-        && ((CTX_VERBS.has(prop) && (!TIMER_VERBS.has(prop) || declared.has('timer'))) || declared.has(prop))),
+        && ((CTX_VERBS.has(prop) && (!TIMER_VERBS.has(prop) || declared.has('timer')))
+          || declared.has(normalizeServiceName(prop)))),
   }) as Context
   /* jscpd:ignore-end */
 }

@@ -47,7 +47,7 @@ describe('viewer forwarded interactions', () => {
         allowsPrompt: () => ({ ok: false, code: 'fork-ceiling-uninstalled', message: 'no ceiling' }),
       },
       workspaces: () => [],
-      offeredPlugins: () => [],
+      offeredEndpoints: () => [],
     }))
     const emits = [
       { event: 'api-session/status', args: ['private', true], resources: sessionArg },
@@ -71,7 +71,7 @@ describe('viewer forwarded interactions', () => {
       gateway: ctx.typertGateway, sharedSessionIds: () => ['source'], connection: readers.connection,
     })
     onTestFinished(async () => {
-      read.close()
+      void read.close()
       await readers.dispose()
     })
     const owner = new Peer(ctx, { principal: { kind: 'owner' } })
@@ -142,7 +142,7 @@ describe('viewer forwarded interactions', () => {
       gateway: ctx.typertGateway, sharedSessionIds: () => ['source'], connection: readers.connection,
     })
     onTestFinished(async () => {
-      read.close()
+      void read.close()
       await readers.dispose()
     })
 

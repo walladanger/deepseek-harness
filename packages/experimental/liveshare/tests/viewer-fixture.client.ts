@@ -53,7 +53,8 @@ import type { CommandDefinitionId, CommandId, CommandDescriptor, CommandExecutio
 import type { CredentialInfo } from '@deepseek-ai/dsh-credentials/types'
 import type { DirectoryListing as FixtureDirectoryListing } from '@deepseek-ai/dsh-host-directory-picker/types'
 import type { SettingsDescribeValue, SettingsNamespaceView } from '@deepseek-ai/dsh-settings/types'
-import { deriveEventMessage, foldSurface } from '@deepseek-ai/dsh-session/surface'
+import { deriveEventMessage } from '@deepseek-ai/dsh-session/types'
+import { foldSurface } from '@deepseek-ai/dsh-session-store'
 import type {
   ClientConnectionRpc, ConnectionRpcFailure, ConnectionRpcResult, RpcResult,
 } from '@deepseek-ai/dsh-client-connection/client'
@@ -239,9 +240,9 @@ interface FixtureFollowRequest {
   readonly assistantStream?: true
 }
 
-interface FixturePageRequest {
+interface FixtureEventsRequest {
   readonly address: FixtureSessionAddress
-  readonly throughSeq: number
+  readonly throughSeq?: number
   readonly beforeSeq?: number
   readonly maxMessages?: number
   readonly turnWindow?: FixtureTurnWindow
@@ -428,10 +429,11 @@ export interface FixtureViewerGrant {
  * only the write answers; the read rows keep the scripted snapshot shaped like the real one.
  */
 const FIXTURE_SESSION_READS = [
+  'agentPresets/label',
   'commands/list', 'fileReferences/list', 'goals/get', 'goals/edit',
   'goals/clear', 'goals/complete', 'goals/create', 'goals/pause', 'goals/resume', 'job/list', 'job/follow',
   'session/attachment', 'session/control', 'session/follow', 'session/list',
-  'session/page', 'session/projections', 'sessionReferenceResolver/candidates', 'skills/list',
+  'session/events', 'session/projections', 'sessionReferenceResolver/candidates', 'skills/list',
   'userQuestions/answer', 'userQuestions/attachWait', 'workspace/follow',
 ] as const
 
@@ -440,7 +442,7 @@ const FIXTURE_GLOBAL_READS = [
   'commands/list', 'llm/listConfigurableProviders', 'llm/listProviders',
   'productAnalytics/enabled', 'productAnalytics/report', 'productAnalytics/watchPolicy',
   'speech/cancelPreparation', 'speech/catalog', 'speech/follow', 'speech/prepare', 'speech/transcribe',
-  'session/canOpenWorkspacePath', 'session/control', 'session/list', 'session/modelCatalog', 'pluginEvents/follow',
+  'desktopFiles/canOpen', 'session/control', 'session/list', 'models/catalog', 'pluginEvents/follow',
   'workspace/follow',
 ] as const
 
@@ -480,13 +482,7 @@ interface FixtureSessionApi {
   }): Promise<ConnectionRpcResult<unknown>>
   rename(request: { readonly sessionId: SessionId; readonly title: string }): Promise<ConnectionRpcResult<unknown>>
   fork(request: { readonly sessionId: SessionId; readonly atSeq?: number }): Promise<ConnectionRpcResult<unknown>>
-  history(request: {
-    readonly sessionId: SessionId
-    readonly throughSeq?: number
-    readonly beforeSeq?: number
-    readonly maxMessages?: number
-    readonly turnWindow?: FixtureTurnWindow
-  }): Promise<ConnectionRpcResult<unknown>>
+  events(request: FixtureEventsRequest): Promise<ConnectionRpcResult<unknown>>
   selectModel(request: {
     readonly sessionId: SessionId
     readonly provider: string
@@ -800,7 +796,7 @@ const OPENAI_REASONING = {
   defaultEffort: 'medium',
 }
 
-/** Catalog served by `session/modelCatalog` (fresh copies per call). */
+/** Catalog served by `models/catalog` (fresh copies per call). */
 function fixtureModelGroups(): ModelProviderGroup[] {
   return [
     {
@@ -3432,8 +3428,9 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
       }
       return sessionOk({ sessionId: child.sessionId })
     },
-    history: async (request) => {
-      const log = logs.get(request.sessionId) ?? []
+    events: async (request) => {
+      const sessionId = request.address.kind === 'session' ? request.address.sessionId : request.address.childSessionId
+      const log = logs.get(sessionId) ?? []
       const throughSeq = request.throughSeq ?? log.length - 1
       const boundedLog = log.slice(0, throughSeq + 1)
       // Snapshot at request time, then deliver after the transit delay.
@@ -3443,7 +3440,7 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
       const delay = historyDelayMs
       if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay))
       if (doomed) throw new Error('fixture: simulated history transport failure')
-      return sessionOk(page)
+      return sessionOk({ cursor: throughSeq, ...page })
     },
     selectModel: (request) => {
       const selected: ModelSelection = {
@@ -4106,11 +4103,11 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
             ],
           })
         }
-        case 'session/openWorkspacePath': {
+        case 'desktopFiles/open': {
           return sessionOk({ opened: true as const })
         }
-        case 'session/canOpenWorkspacePath': return Promise.resolve({ ok: true, value: true })
-        case 'session/modelCatalog': return Promise.resolve({
+        case 'desktopFiles/canOpen': return Promise.resolve({ ok: true, value: true })
+        case 'models/catalog': return Promise.resolve({
           ok: true,
           value: {
             default: { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
@@ -4176,19 +4173,7 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         case 'session/cancel': return sessionApi.cancel(
           request as Parameters<FixtureSessionApi['cancel']>[0],
         )
-        case 'session/page': {
-          const page = request as FixturePageRequest
-          const pageSessionId = page.address.kind === 'session'
-            ? page.address.sessionId
-            : page.address.childSessionId
-          return sessionApi.history({
-            sessionId: pageSessionId,
-            throughSeq: page.throughSeq,
-            ...page.beforeSeq === undefined ? {} : { beforeSeq: page.beforeSeq },
-            ...page.maxMessages === undefined ? {} : { maxMessages: page.maxMessages },
-            ...page.turnWindow === undefined ? {} : { turnWindow: page.turnWindow },
-          })
-        }
+        case 'session/events': return sessionApi.events(request as FixtureEventsRequest)
         case '$events/result': return Promise.resolve(answerRemoteEvent(parseFixtureRemoteEventResult(args)))
         case 'workspace/create': return workspaceApi.create(request as WorkspaceCreateRequest)
         case 'workspace/rename': return workspaceApi.rename(request as WorkspaceRenameRequest)

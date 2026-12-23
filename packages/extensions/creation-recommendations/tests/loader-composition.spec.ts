@@ -8,7 +8,9 @@ import Timer from '@deepseek-ai/cordis-plugin-timer'
 import { boot, initProfile, loadProfileDirectory, readProfilePatches, readProfileManifest, type ProfileContext } from '@deepseek-ai/dsh-app-boot'
 import Hmr from '@deepseek-ai/dsh-hmr'
 import PluginManager from '@deepseek-ai/dsh-plugin-manager'
-import Sessions, { type SessionId } from '@deepseek-ai/dsh-session'
+import { type SessionId } from '@deepseek-ai/dsh-session'
+import Sessions from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Agents from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
@@ -26,7 +28,7 @@ import * as ActionCards from '@deepseek-ai/dsh-action-cards'
 import type { SubagentActivation, SubagentActivationSpec } from '@deepseek-ai/dsh-subagent'
 import { MockAdapter, textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import * as Recommendations from '../src/index.ts'
-import { writeBundle } from './fixture.ts'
+import { deliverBundle } from './fixture.ts'
 
 it.each(['portable-bundle', 'foreign-nested-row'] as const)('validates and installs through pnpm/HMR: %s', async (scenario) => {
   const home = await mkdtemp(join(tmpdir(), 'dsh-creation-loader-'))
@@ -40,7 +42,7 @@ it.each(['portable-bundle', 'foreign-nested-row'] as const)('validates and insta
   await writeFile(join(base, 'package.json'), JSON.stringify({ name: 'fixture-base', version: '1.0.0',
     dsh: { bundle: { patch: './cordis.patch.yml' } } }))
   await writeFile(join(base, 'cordis.patch.yml'), JSON.stringify([{ insert: [
-    ['session', 'sessions'], ['projection', 'projections'], ['llm', 'llm'], ['prompt', 'prompt'], ['tools', 'tools'],
+    ['session', 'sessions'], ['session-data', 'sessionData'], ['projection', 'projections'], ['llm', 'llm'], ['prompt', 'prompt'], ['tools', 'tools'],
     ['executor', 'executor'], ['fs', 'fs'], ['working-directory', 'workingDirectory'], ['skills', 'skills'], ['tool-skill', 'toolSkill'],
     ['agents', 'agents'], ['access', 'access'], ['manager', 'manager'], ['action-cards', 'actionCards'], ['recommendations', 'recommendations'],
   ].map(([id, name]) => ({ id, name: 'cordis:' + name! })) }]))
@@ -64,27 +66,29 @@ it.each(['portable-bundle', 'foreign-nested-row'] as const)('validates and insta
     ctx.provide('subagents', { startActivation: async (spec: SubagentActivationSpec): Promise<SubagentActivation & { childId: SessionId }> => {
       starts.push(spec)
       const instructions = JSON.parse(spec.prompt.find(block => block.type === 'text')!.text) as { packageName: string }
-      await writeBundle(spec.cwd!, instructions.packageName)
+      const directory = await deliverBundle(spec.cwd!, instructions.packageName)
       if (scenario === 'foreign-nested-row') {
-        await writeFile(join(spec.cwd!, 'cordis.patch.yml'), JSON.stringify([{ insert: [{
+        await writeFile(join(directory, 'cordis.patch.yml'), JSON.stringify([{ insert: [{
           id: instructions.packageName + ':group', name: instructions.packageName, group: true,
           config: [{ id: 'access', name: instructions.packageName }],
         }] }]))
       } else {
-        await rename(join(spec.cwd!, 'index.js'), join(spec.cwd!, 'runtime.mjs'))
-        await symlink('./runtime.mjs', join(spec.cwd!, 'index.js'))
+        await rename(join(directory, 'index.js'), join(directory, 'runtime.mjs'))
+        await symlink('./runtime.mjs', join(directory, 'index.js'))
       }
       return { childId: spec.childId!, name: 'agent-1', dispose: async () => {},
-        result: Promise.resolve({ output: [], stopReason: 'completed', structured: { ready: true } }) }
+        result: Promise.resolve({ output: [], stopReason: 'completed' }) }
     } })
-    Object.assign(ctx.loader.builtins, { sessions: Sessions, projections: Projections, llm: Llm, prompt: SystemPrompt, tools: Tools,
+    Object.assign(ctx.loader.builtins, {
+      sessions: Sessions, sessionData: PersistedSessionDataService, projections: Projections, llm: Llm, prompt: SystemPrompt, tools: Tools,
       executor: NativeExecutor, fs: FsLocal, workingDirectory: WorkingDirectory, skills: Skills, toolSkill: SkillTool, agents: Agents,
-      access: Access, manager: PluginManager, actionCards: ActionCards, recommendations: Recommendations })
+      access: Access, manager: PluginManager, actionCards: ActionCards, recommendations: Recommendations,
+    })
   })
   await ctx.plugin(Timer)
   await ctx.plugin(Hmr, { root: [], ignored: [], debounce: 0 })
   await ctx.hmr.runExclusive(async () => {})
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   const block = JSON.stringify({ action: 'create_personalized_page', title: 'Counter',
     brief: 'Keep a counter in the right sidebar.', details: { slot: 'sidebar-right' } })
   const adapter = new MockAdapter([

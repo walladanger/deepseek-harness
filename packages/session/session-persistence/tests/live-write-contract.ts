@@ -12,10 +12,13 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
-import { appendPluginRecord, pluginRecordOf, type SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
+import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '../src/index.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { createAssistantMessage, type ProviderRequestId, type ProviderTraceId } from '@deepseek-ai/dsh-llm'
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface PluginRecordMap {
@@ -55,7 +58,7 @@ export function runLiveWritePathContract(
   describe(`live session write path: ${name}`, () => {
     it('routes published events into the active write handle within one batching window', async ({ task, signal }) => {
       const { ctx } = await make()
-      const session = ctx.sessions.create(brandString<SessionId>('routed'))
+      const session = await createLiveSession(ctx, { id: brandString<SessionId>('routed') })
       const handle = await ctx.sessionPersistence.create(session.header)
       vi.useFakeTimers()
       try {
@@ -85,7 +88,7 @@ export function runLiveWritePathContract(
 
     it('a session without an active write handle persists nothing', async () => {
       const { ctx } = await make()
-      const session = ctx.sessions.create(brandString<SessionId>('unrouted'))
+      const session = await createLiveSession(ctx, { id: brandString<SessionId>('unrouted') })
       session.append('turn/start', { turn: 1 })
       await ctx.sessions.flush(session)
       await expect(ctx.sessionPersistence.stat(session.id)).resolves.toBeUndefined()
@@ -94,7 +97,7 @@ export function runLiveWritePathContract(
 
     it('persists a plugin record that a restarted process reads back', async () => {
       const { ctx, remount } = await make()
-      const session = ctx.sessions.create(brandString<SessionId>('plugin-record'))
+      const session = await createLiveSession(ctx, { id: brandString<SessionId>('plugin-record') })
       const handle = await ctx.sessionPersistence.create(session.header)
       session.append('turn/start', { turn: 1 })
       appendPluginRecord(session, 'plugin:persistence-test/state', { count: 1 })
@@ -115,9 +118,52 @@ export function runLiveWritePathContract(
       await restarted.fiber.dispose()
     })
 
+    it('persists the response identifiers of a completed and of a failed attempt that a restarted process reads back', async () => {
+      const { ctx, remount } = await make()
+      const session = await createLiveSession(ctx, { id: brandString<SessionId>('response-identifiers') })
+      const handle = await ctx.sessionPersistence.create(session.header)
+      const identity = { requestId: brandString<ProviderRequestId>('request-1'), traceId: brandString<ProviderTraceId>('trace-1') }
+      const finish = { type: 'finish', reason: { kind: 'stop' }, ...identity } as const
+      const failure = { message: 'provider busy', code: 'SERVER', status: 503, ...identity }
+      session.append('turn/start', { turn: 1 })
+      session.append('step/start', { turn: 1, step: 1 })
+      session.append('assistant/message', {
+        turn: 1,
+        step: 1,
+        message: createAssistantMessage({ content: [{ type: 'text', text: 'hello' }], source: { provider: 'test', model: 'test-model' } }),
+        stream: [
+          { type: 'text-chunks', time0: 1, index: 0, dt: [], texts: ['hello'] },
+          { type: 'chunk', time: 2, chunk: finish },
+        ],
+      }, { surfaceOp: 'append' })
+      session.append('step/end', { turn: 1, step: 1 })
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      session.append('turn/start', { turn: 2 })
+      session.append('step/start', { turn: 2, step: 1 })
+      session.append('assistant/attempt', {
+        turn: 2, step: 1, stream: [{ type: 'chunk', time: 3, chunk: { type: 'finish', reason: { kind: 'error', failure } } }],
+      })
+      session.append('step/end', { turn: 2, step: 1 })
+      session.append('turn/end', { turn: 2, reason: { kind: 'error', error: failure } })
+      await expect(ctx.sessions.flush(session)).resolves.toBe(true)
+      await handle.close()
+      await ctx.fiber.dispose()
+
+      const restarted = await remount()
+      const events = await readAll(restarted.sessionPersistence, session.id)
+      expect(events.find(event => event.type === 'assistant/message')?.data).toMatchObject({
+        stream: [{ type: 'text-chunks' }, { type: 'chunk', time: 2, chunk: finish }],
+      })
+      expect(events.find(event => event.type === 'assistant/attempt')?.data).toMatchObject({
+        stream: [{ chunk: { reason: { kind: 'error', failure } } }],
+      })
+      expect(events.at(-1)?.data).toEqual({ turn: 2, reason: { kind: 'error', error: failure } })
+      await restarted.fiber.dispose()
+    })
+
     it('session/flush drains immediately and surfaces a retained background failure', async () => {
       const { ctx } = await make()
-      const session = ctx.sessions.create(brandString<SessionId>('flush-surfaces'))
+      const session = await createLiveSession(ctx, { id: brandString<SessionId>('flush-surfaces') })
       const handle = await ctx.sessionPersistence.create(session.header)
       const warned = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
       const failure = new Error('backend write refused')
@@ -147,8 +193,8 @@ export function runLiveWritePathContract(
 
     it('service-level flush drains every active handle and aggregates the failures', async () => {
       const { ctx } = await make()
-      const healthy = ctx.sessions.create(brandString<SessionId>('flush-all-healthy'))
-      const failing = ctx.sessions.create(brandString<SessionId>('flush-all-failing'))
+      const healthy = await createLiveSession(ctx, { id: brandString<SessionId>('flush-all-healthy') })
+      const failing = await createLiveSession(ctx, { id: brandString<SessionId>('flush-all-failing') })
       const healthyHandle = await ctx.sessionPersistence.create(healthy.header)
       const failingHandle = await ctx.sessionPersistence.create(failing.header)
       const service = ctx.sessionPersistence as unknown as {
@@ -183,9 +229,9 @@ export function runLiveWritePathContract(
 
     it('session/disposed drains buffered events and closes the handle', async () => {
       const { ctx } = await make()
-      let session: ReturnType<Context['sessions']['create']> | undefined
-      const owner = await ctx.plugin(Object.assign((inner: Context) => {
-        session = inner.sessions.create(brandString<SessionId>('disposed-drains'))
+      let session: Session | undefined
+      const owner = await ctx.plugin(Object.assign(async (inner: Context) => {
+        session = await createLiveSession(inner, { id: brandString<SessionId>('disposed-drains') })
       }, { inject: ['sessions'] }))
       if (session === undefined) throw new Error('session was not created')
       const handle = await ctx.sessionPersistence.create(session.header)
@@ -201,9 +247,9 @@ export function runLiveWritePathContract(
 
     it('a failing final drain on disposal is warned, not thrown', async () => {
       const { ctx } = await make()
-      let session: ReturnType<Context['sessions']['create']> | undefined
-      const owner = await ctx.plugin(Object.assign((inner: Context) => {
-        session = inner.sessions.create(brandString<SessionId>('disposed-drain-fails'))
+      let session: Session | undefined
+      const owner = await ctx.plugin(Object.assign(async (inner: Context) => {
+        session = await createLiveSession(inner, { id: brandString<SessionId>('disposed-drain-fails') })
       }, { inject: ['sessions'] }))
       if (session === undefined) throw new Error('session was not created')
       const handle = await ctx.sessionPersistence.create(session.header)
@@ -221,7 +267,7 @@ export function runLiveWritePathContract(
     it('backend teardown drains buffered events through the close sweep', async () => {
       const backend = await make()
       const { ctx } = backend
-      const session = ctx.sessions.create(brandString<SessionId>('teardown-drains'))
+      const session = await createLiveSession(ctx, { id: brandString<SessionId>('teardown-drains') })
       const handle = await ctx.sessionPersistence.create(session.header)
       session.append('turn/start', { turn: 1 })
       // Root disposal closes the still-open handle; close drains the buffer.
@@ -235,7 +281,7 @@ export function runLiveWritePathContract(
 
     it('close itself surfaces a failing drain and still releases write ownership', async () => {
       const { ctx } = await make()
-      const session = ctx.sessions.create(brandString<SessionId>('close-drain-fails'))
+      const session = await createLiveSession(ctx, { id: brandString<SessionId>('close-drain-fails') })
       const handle = await ctx.sessionPersistence.create(session.header)
       const failure = new Error('storage refused the drain')
       vi.spyOn(ctx.sessionPersistence as unknown as { persistBatch: () => Promise<void> }, 'persistBatch')
@@ -250,7 +296,7 @@ export function runLiveWritePathContract(
 
     it('close normalizes a non-Error drain failure', async () => {
       const { ctx } = await make()
-      const session = ctx.sessions.create(brandString<SessionId>('close-drain-string'))
+      const session = await createLiveSession(ctx, { id: brandString<SessionId>('close-drain-string') })
       const handle = await ctx.sessionPersistence.create(session.header)
       vi.spyOn(ctx.sessionPersistence as unknown as { persistBatch: () => Promise<void> }, 'persistBatch')
         // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- the non-Error arm is the case under test.
@@ -262,7 +308,7 @@ export function runLiveWritePathContract(
 
     it('a failed drain retains order, quiets the timer, and recovers exactly once', async () => {
       const { ctx } = await make()
-      const session = ctx.sessions.create(brandString<SessionId>('retained-order'))
+      const session = await createLiveSession(ctx, { id: brandString<SessionId>('retained-order') })
       const handle = await ctx.sessionPersistence.create(session.header)
       const warned = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
       const host = ctx.sessionPersistence as unknown as { persistBatch: (...args: unknown[]) => Promise<void> }
@@ -295,7 +341,7 @@ export function runLiveWritePathContract(
 
     it('a second write handle after close routes subsequent events', async () => {
       const { ctx } = await make()
-      const session = ctx.sessions.create(brandString<SessionId>('rebind'))
+      const session = await createLiveSession(ctx, { id: brandString<SessionId>('rebind') })
       const first = await ctx.sessionPersistence.create(session.header)
       session.append('turn/start', { turn: 1 })
       await ctx.sessions.flush(session)

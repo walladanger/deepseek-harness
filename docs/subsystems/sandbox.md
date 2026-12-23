@@ -40,7 +40,7 @@ type SandboxEnforcement = 'full' | 'partial'
 
 ## Per-call policy
 
-The complete execution policy is resolved and carried per capability call. It includes `danger-full-access` so a consumer can resolve policy once before deciding whether to bypass confinement. Normal tool calls derive `workspaceRoot` from the calling session's immutable cwd; deployment configuration supplies the agentless fallback and shared additional write grants. Live Session registrations add effect-scoped directories to subsequent resolutions. The resolver preserves absolute execution-world spelling. Enforcing providers canonicalize the root where the files exist, so a cwd containing `symlink/..` identifies the directory where the paired subprocess provider actually runs.
+The complete execution policy is resolved and carried per capability call. It includes `danger-full-access` so a consumer can resolve policy once before deciding whether to bypass confinement. Normal tool calls derive `workspaceRoot` from the calling Session's current working directory; deployment configuration supplies the agentless fallback and shared additional write grants. Live Session registrations add effect-scoped directories to subsequent resolutions. The resolver preserves absolute execution-world spelling. Enforcing providers canonicalize the root where the files exist, so a cwd containing `symlink/..` identifies the directory where the paired subprocess provider actually runs.
 
 ```ts type-equiv
 /**
@@ -72,15 +72,17 @@ interface SandboxExecutionPolicy {
 }
 ```
 
-`ctx.sandboxPolicy.resolve()` accepts the active session and, for an approved retry, an explicit mode. The service owns precedence and root fallback so bash and fs do not repeat it.
+`ctx.sandboxPolicy.resolve()` accepts the active session, an enclosing execution `parent` token for inherited program escalation, and, for an approved retry, an explicit mode. The service owns precedence and root fallback so bash and fs do not repeat it.
 
 ```ts type-equiv
 /** Inputs that select the sandbox policy for one capability call. */
 interface SandboxPolicyRequest {
-  /** Calling session; its immutable cwd becomes the workspace boundary. */
+  /** Calling Session whose current workspace root supplies the boundary. */
   session?: Session
   /** Explicit approved mode override, which outranks session policy. */
   mode?: SandboxMode
+  /** Enclosing execution token whose registered escalation mode applies to this nested call. */
+  parent?: symbol
 }
 ```
 
@@ -165,6 +167,25 @@ The [local provider](../../packages/sandbox/sandbox-local/README.md) owns operat
 
 Provider selection, probing, caching, and backend-specific enforcement reports belong to the [local provider](../../packages/sandbox/sandbox-local/README.md).
 
+## Describing the selected backend
+
+`describe(signal?)` reports a built-in runner the provider already selected or can identify deterministically, plus its enforcement completeness, without wrapping argv, preparing host state, or starting a probe. It resolves `undefined` while a multi-rung choice is unknown, when the chain is unavailable, or for an operator-supplied runner; provider failures reject.
+
+```ts type-equiv
+/** Confinement runner a provider selects. */
+type SandboxRunner = typeof SANDBOX_RUNNERS[number]
+```
+
+```ts type-equiv
+/** How completely one provider's selected backend enforces a confined policy. */
+interface SandboxBackendDescription {
+  /** Selected runner identity. */
+  readonly runner: SandboxRunner
+  /** Enforcement completeness of the selected runner. */
+  readonly enforcement: SandboxEnforcement
+}
+```
+
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 
 <a id="cordis-surface"></a>
@@ -193,6 +214,14 @@ Abstract process-sandbox service. confine must return enforcing argv or fail clo
  *   the selected backend achieves for it.
  */
 abstract confine(argv: readonly string[], policy: SandboxPolicy, signal?: AbortSignal): Promise<ConfinedArgv>
+
+/**
+ * Report a backend already selected or deterministically known without probing.
+ * Reporting consumers use this fact; it wraps no argv, prepares no state, and starts no probe.
+ * @param signal - checks cancellation before returning the current description.
+ * @returns the selected runner and enforcement, or `undefined` until selection is known.
+ */
+describe(signal?: AbortSignal): Promise<SandboxBackendDescription | undefined>
 ```
 
 Source: [`packages/sandbox/sandbox/src/index.ts`](../../packages/sandbox/sandbox/src/index.ts)
@@ -201,19 +230,29 @@ Source: [`packages/sandbox/sandbox/src/index.ts`](../../packages/sandbox/sandbox
 
 ### `ctx.sandboxPolicy` — `SandboxPolicyService`
 
-The sandbox-policy service (`ctx.sandboxPolicy`). Owns the deployment default mode, fallback workspace root, session-scoped directory grants, and request-time policy section. Tool layers call resolve for each execution so a session's mode log and immutable cwd travel together to every enforcing capability.
+The sandbox-policy service (`ctx.sandboxPolicy`). Owns the deployment default mode, fallback workspace root, session-scoped directory grants, transient execution-scoped escalation overrides (`registerExecutionMode`), and request-time policy section. Tool layers call resolve for each execution so a session's mode, any active parent execution escalation, and current workspace root travel together to every enforcing capability.
 
 ```ts cordis-catalog
 /**
- * Resolve the complete policy for one capability call. An approved explicit
- * mode outranks the session's last `sandbox/mode` event, which outranks the
- * deployment default. A session's working directory is its workspace-write
- * boundary, so a Host move of the Session moves the boundary; the configured
- * root is the fallback for agentless calls and, without the working-directory
- * service, sessions without a header directory. Configured extra roots and
- * this Session's active registrations are snapshotted together; existing
- * operations and processes keep their policy.
- * @param request - optional session and approved mode override.
+ * Scope an approved sandbox escalation to one enclosing execution token so
+ * nested tool calls inherit it without re-prompting.
+ * @param token - enclosing execution identity.
+ * @param mode - approved sandbox mode for the duration of that execution.
+ * @returns disposer that clears the scoped override when the execution settles.
+ */
+registerExecutionMode(token: symbol, mode: SandboxMode): () => void
+
+/**
+ * Resolve the complete policy for one capability call. Precedence from
+ * highest to lowest: an approved explicit `mode`, an enclosing `parent`
+ * execution token's registered escalation, the session's last `sandbox/mode`
+ * event, and the deployment default. A session's working directory is its
+ * workspace-write boundary, so a Host move of the Session moves the boundary;
+ * the configured root is the fallback for agentless calls and, without the
+ * working-directory service, sessions without a header directory. Configured
+ * extra roots and this Session's active registrations are snapshotted
+ * together; existing operations and processes keep their policy.
+ * @param request - optional session, approved mode override, and enclosing execution token.
  * @returns the fully resolved per-call mode and absolute workspace root.
  * @throws `SandboxInvalidRootError` (`SANDBOX_INVALID_ROOT`) when the session's directory is
  *   relative or contains a NUL byte.

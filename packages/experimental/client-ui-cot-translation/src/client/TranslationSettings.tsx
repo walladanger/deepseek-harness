@@ -1,6 +1,6 @@
 /** Provider, language, and external-service disclosure on the Plugins page. */
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
-import { useEffect, useId } from 'react'
+import { useCallback, useEffect, useId } from 'react'
 import type { TranslationProvider } from '@deepseek-ai/dsh-experimental-translator/types'
 import { Button, SettingsForm, SettingsValueField, Tag } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -11,7 +11,7 @@ import css from './Translation.module.css'
 /** Settings snapshots and explicit refresh callback supplied by the Host mirror. */
 export interface TranslationSettingsInjected extends TranslationFormInjected {
   hooks: TranslationFormInjected['hooks'] & { availableProviders: HostObservable<readonly TranslationProvider[]> }
-  /** Refresh native route eligibility without sending reasoning or starting inference. */
+  /** Refresh available translation services without sending reasoning or starting inference. */
   refreshProviders: () => void
 }
 
@@ -21,8 +21,7 @@ function providerLabel(provider: string, t: TranslationSettingsProps['t']): stri
   switch (provider) {
     case 'bing': return t('bing')
     case 'google': return t('google')
-    case 'deepseek-account': return t('deepseekAccount')
-    case 'deepseek-official': return t('deepseekOfficial')
+    case 'llm': return t('selectedModel')
     default: return provider
   }
 }
@@ -33,22 +32,25 @@ function providerLabel(provider: string, t: TranslationSettingsProps['t']): stri
  * @returns the bundle's translation preferences.
  */
 export function TranslationSettings(props: TranslationSettingsProps) {
-  const { t } = props
+  const { t, edit, resetField } = props
   const providerId = useId(), languageId = useId()
   const state = props.useTranslationForm(value => value)
   const availableProviders = props.useAvailableProviders(value => value)
   useEffect(() => { props.refreshProviders() }, [props.refreshProviders])
   const missingProvider = state.provider.text !== '' && !availableProviders.some(provider => provider === state.provider.text)
-  const paid = state.provider.text === 'deepseek-account' || state.provider.text === 'deepseek-official'
+  const previewModel = state.provider.text === 'llm'
   const disabled = !state.writable || state.saving
+  const onResetProvider = useCallback((): void => { resetField('provider') }, [resetField])
+  const onEditLanguage = useCallback((value: string): void => { edit('targetLanguage', value) }, [edit])
+  const onResetLanguage = useCallback((): void => { resetField('targetLanguage') }, [resetField])
   return <SettingsForm labels={formLabels(t)} state={state} onSave={props.save} onDiscard={props.discard}>
     <p className={css.notice}>{t('privacy')}</p>
-    <p className={css.notice}>{t(paid ? 'paidNotice' : 'anonymousNotice')}</p>
+    <p className={css.notice}>{t(previewModel ? 'modelNotice' : 'anonymousNotice')}</p>
     <div className={css.field}>
       <div className={css.toolbar}>
         <label htmlFor={providerId}>{t('provider')}</label>
         {state.provider.overridden && <><Tag tone="neutral">{t('overridden')}</Tag>
-          <Button size="sm" disabled={disabled} onClick={() => { props.resetField('provider') }}>{t('reset')}</Button></>}
+          <Button size="sm" disabled={disabled} onClick={onResetProvider}>{t('reset')}</Button></>}
       </div>
       <select id={providerId} value={state.provider.text} disabled={disabled} aria-invalid={state.provider.invalid || undefined}
         onChange={(event) => { props.edit('provider', event.target.value) }}>
@@ -62,6 +64,6 @@ export function TranslationSettings(props: TranslationSettingsProps) {
     </div>
     <SettingsValueField id={languageId} label={t('targetLanguage')} hint={t('targetLanguageHint')}
       {...state.targetLanguage} overriddenLabel={t('overridden')} resetLabel={t('reset')} invalidLabel={t('invalidLanguage')}
-      disabled={disabled} onEdit={(value) => { props.edit('targetLanguage', value) }} onReset={() => { props.resetField('targetLanguage') }} />
+      disabled={disabled} onEdit={onEditLanguage} onReset={onResetLanguage} />
   </SettingsForm>
 }
