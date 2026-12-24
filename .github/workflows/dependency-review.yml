@@ -1,0 +1,28 @@
+# Reviews dependency changes on pull requests for known vulnerabilities and disallowed licenses.
+# Action defaults apply: fails on low+ severity findings, license check on, results reported in the
+# job log and job summary only (no PR comment), so contents: read is the only permission needed
+# and fork pull requests work without a write token.
+name: Dependency review
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-review-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-review:
+    name: Dependency review
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Review dependency changes
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1

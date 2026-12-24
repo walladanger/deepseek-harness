@@ -193,6 +193,7 @@ it('keeps DSH publication manual and delegates all helper selections to the Mac 
     if: "startsWith(github.ref, 'refs/tags/dsh-v') || inputs.skip-tag-check",
     uses: './.github/workflows/cua-helper-package-macos.yml',
     with: { reuse: true, preset: 'production', cua_macos_run_id: '${{ inputs.cua_macos_run_id }}' },
+    'timeout-minutes': 60,
   })
   for (const [name, job] of Object.entries(publish.jobs)) {
     if (name !== 'cua-helper-macos') expect(job['runs-on']).toBe(hosted)

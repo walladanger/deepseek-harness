@@ -326,7 +326,7 @@ describe('CI workflow', () => {
     expect(steps[preparation]).not.toHaveProperty('continue-on-error', true)
   })
 
-  it.each(['ci.yml', 'ci-master.yml', 'e2e.yml', 'release.yml', 'release-vendor.yml'])(
+  it.each(['ci.yml', 'ci-master.yml', 'e2e.yml', 'release.yml', 'release-vendor.yml', 'production-compliance.yml', 'codeql.yml'])(
     '%s cancels superseded validation runs without crossing workflow or ref boundaries', (name) => {
       const workflow = loadWorkflow('.github/workflows/' + name)
       expect(workflow.concurrency).toEqual({
@@ -335,6 +335,14 @@ describe('CI workflow', () => {
       })
     },
   )
+
+  it('pr-check-on-base-branch.yml cancels superseded rechecks on the same branch', () => {
+    const policy = loadWorkflow('.github/workflows/pr-check-on-base-branch.yml')
+    expect(policy.concurrency).toEqual({
+      group: 'pr-check-on-base-branch-${{ github.ref_name }}',
+      'cancel-in-progress': true,
+    })
+  })
 
   it('cancels reusable CI builds without cancelling release-owned builds', () => {
     const workflow = loadWorkflow('.github/workflows/build-exe-for-python-sdk.yml')
@@ -508,7 +516,7 @@ describe('CI workflow', () => {
     }
   })
 
-  it('keeps split native Windows PR jobs with failover in their own workflow, plus a master-only standby', () => {
+  it('keeps split native Windows PR jobs with failover in their own workflow', () => {
     const workflow = loadWorkflow('.github/workflows/ci.yml')
     const windowsWorkflow = loadWorkflow('.github/workflows/ci-windows.yml')
     const masterWorkflow = loadWorkflow('.github/workflows/ci-master.yml')
@@ -525,16 +533,14 @@ describe('CI workflow', () => {
       || !isRecord(workflow.jobs['node-24-consumers'])
       || !isRecord(workflow.jobs['node-compat'])
       || !isRecord(workflow.jobs['all-checks-passed'])
-      || !isRecord(masterWorkflow.jobs)
-      || !isRecord(masterWorkflow.jobs['serial-windows'])) {
-      throw new TypeError('CI workflow must define node-24, node-24-coverage, node-24-lint, node-24-bench, node-24-consumers, node-compat, and all-checks-passed; CI Windows must define windows-build, windows-coverage, windows-native-tests, and windows-checks-passed; ci-master must define serial-windows')
+      || !isRecord(masterWorkflow.jobs)) {
+      throw new TypeError('CI workflow must define node-24, node-24-coverage, node-24-lint, node-24-bench, node-24-consumers, node-compat, and all-checks-passed; CI Windows must define windows-build, windows-coverage, windows-native-tests, and windows-checks-passed')
     }
 
     const windowsBuild = windowsWorkflow.jobs['windows-build']
     const windowsCoverage = windowsWorkflow.jobs['windows-coverage']
     const windowsNativeTests = windowsWorkflow.jobs['windows-native-tests']
     const windowsAggregate = windowsWorkflow.jobs['windows-checks-passed']
-    const serialWindows = masterWorkflow.jobs['serial-windows']
     const node24 = workflow.jobs['node-24']
     const node24Coverage = workflow.jobs['node-24-coverage']
     const node24Bench = workflow.jobs['node-24-bench']
@@ -655,40 +661,6 @@ describe('CI workflow', () => {
     expect(report?.run).toContain('::warning::')
     expect(report?.run).toContain('Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append')
 
-    // serial-windows: master-only standby, self-hosted, non-blocking, lives in ci-master.
-    expect(serialWindows.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/master'")
-    expect(serialWindows['runs-on']).toEqual(['self-hosted', 'dsh-win-ci', 'windows'])
-    expect(serialWindows.name).toBe('serial / windows (self-hosted standby)')
-    // Its store must share the ReFS workspace volume for clone; the install
-    // must carry the same filesystem branch as the PR jobs.
-    const serialSteps = serialWindows.steps as unknown[]
-    const serialStore = serialSteps.find((step): step is Record<string, unknown> & { run: string } => (
-      isRecord(step) && step.name === 'Configure persistent pnpm store' && typeof step.run === 'string'
-    ))
-    expect(serialStore).toBeDefined()
-    expect(serialStore!.run).toContain('[IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)')
-    expect(serialStore!.run).toContain("'.pnpm-store'")
-    const serialInstall = serialSteps.find((step): step is Record<string, unknown> & { run: string } => (
-      isRecord(step) && step.name === 'Install (immutable)' && typeof step.run === 'string'
-    ))
-    expect(serialInstall).toBeDefined()
-    expect(serialInstall!.run).toContain("$fs -eq 'ReFS'")
-    expect(serialInstall!.run).toContain('--package-import-method=clone')
-    expect(serialInstall!.run).toContain('corepack pnpm install')
-    // Distinct else-branch line, as for the PR jobs: the corepack clone line
-    // contains the plain-install substring too.
-    expect(serialInstall!.run.split('\n').map(line => line.trim())).toContain('} else {')
-    expect(serialInstall!.run.split('\n').map(line => line.trim())).toContain('pnpm install --frozen-lockfile')
-    expect(serialInstall!.run).not.toContain('$cloneFlag')
-    // The unsharded reference runs the whole coverage inventory at the same
-    // per-test budget the PR coverage lane grants; the default 5000ms times
-    // out load-sensitive store scans (e.g. gen-third-party-notices).
-    const serialGate = serialSteps.find((step): step is Record<string, unknown> & { env?: Record<string, unknown> } => (
-      isRecord(step) && step.name === 'Run complete unsharded Windows gate inventory serially'
-    ))
-    expect(serialGate).toBeDefined()
-    expect(serialGate!.env).toMatchObject({ DSH_COVERAGE_TEST_TIMEOUT_MS: '90000' })
-
     expect(aggregate.needs).not.toContain('windows')
     // windows-coverage is temporarily non-blocking while Windows ACP
     // half-close tests are stabilized; observational stays out too.
@@ -719,8 +691,6 @@ describe('CI workflow', () => {
       env: { DSH_GATE_VERBOSE: '1' },
       run: 'pnpm run check:ci:bench-prebuilt',
     })
-    expect(windowsAggregate.needs).not.toContain('serial-windows')
-
     // Linux failover is a separate switch: the three enterprise Linux workers
     // and the verdict job resolve their pool through DSH_CI_FAILOVER_LINUX,
     // never the Windows switch.
@@ -1038,16 +1008,7 @@ describe('CI workflow', () => {
     expect(pythonWorkflow.concurrency).toEqual(workflow.concurrency)
     expect(pythonWorkflow.env).toEqual(prWorkflow.env)
 
-    // Drills share the parent run’s supersession policy.
-    for (const name of ['serial-linux-selfhosted', 'serial-windows']) {
-      const job = workflow.jobs[name]
-      if (!isRecord(job)) throw new TypeError(`${name} must be defined`)
-      expect(job.concurrency).toBeUndefined()
-      // Standby drills remain post-merge work, but share run cancellation.
-      expect(job.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/master'")
-    }
-
-    // Pin the post-merge runtime, Wine, and standby inventory.
+    // Pin the post-merge runtime and Wine inventory.
     const NOT_PUSH_REACHABLE = new Set([
       "github.event_name == 'workflow_dispatch' && inputs.suite == 'larger-runner-benchmark'",
       "github.event_name == 'workflow_dispatch' && inputs.suite == 'consolidated-runner-benchmark'",
@@ -1063,7 +1024,7 @@ describe('CI workflow', () => {
       })
       .map(([name]) => name)
       .sort()
-    expect(pushReachable).toEqual(['python-runtime', 'serial-linux-selfhosted', 'serial-windows', 'windows'])
+    expect(pushReachable).toEqual(['python-runtime', 'windows'])
 
     // Manual benchmarks retain their bounded fan-out.
     for (const name of ['larger-runner-benchmark', 'consolidated-runner-benchmark']) {
@@ -1078,7 +1039,6 @@ describe('CI workflow', () => {
 
   it('redirects the Node compile cache to the data-volume runner temp before the first pnpm call', () => {
     const prWorkflow = loadWorkflow('.github/workflows/ci.yml')
-    const masterWorkflow = loadWorkflow('.github/workflows/ci-master.yml')
     const redirectLanes = [
       [prWorkflow, 'node-24'],
       [prWorkflow, 'node-24-coverage'],
@@ -1086,7 +1046,6 @@ describe('CI workflow', () => {
       [prWorkflow, 'node-24-build'],
       [prWorkflow, 'node-24-consumers'],
       [prWorkflow, 'node-24-web-snapshot'],
-      [masterWorkflow, 'serial-linux-selfhosted'],
     ] as const
     for (const [workflow, jobKey] of redirectLanes) {
       const job = workflowJob(workflow, jobKey)
@@ -1478,7 +1437,7 @@ describe('Python release workflows', () => {
       step => typeof step.uses === 'string' && step.uses.startsWith('actions/checkout@'),
     )).toBe(false)
     expect([...runtimeSteps, ...sdkSteps].filter(
-      step => step.uses === 'pypa/gh-action-pypi-publish@release/v1',
+      step => step.uses === 'pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086',
     )).toHaveLength(2)
     expect(runtimePublish).toMatchObject({
       with: { 'packages-dir': 'dist/runtime/', attestations: false },
@@ -2270,7 +2229,7 @@ describe('Policy workflows', () => {
     return steps.filter(isRecord)
   }
 
-  it.each(workflows)('%s runs each check from master and reads its mode from a repository variable', (file, jobs) => {
+  it.each(workflows)('%s gates each check on a repository variable and trusts no ref of the unavailable check action', (file, jobs) => {
     const workflow = loadWorkflow('.github/workflows/' + file)
     expect(Object.keys(workflow).filter(key => key !== 'name')).toEqual(['on', 'permissions', 'concurrency', 'jobs'])
     const events = workflow.on
@@ -2278,9 +2237,16 @@ describe('Policy workflows', () => {
     expect(events).not.toHaveProperty('pull_request')
     expect(events).toHaveProperty('pull_request_target')
     for (const job of jobs) {
-      const check = stepsOf(workflowJob(workflow, job)).find(step => typeof step.uses === 'string' && step.uses.startsWith('deepseek-harness/deepseek-harness-check@'))
-      if (check === undefined || !isRecord(check.env)) throw new TypeError(`${file} ${job} must run the check action with env`)
-      expect(String(check.env.CHECK_MODE)).toContain('vars.MERGE_POLICY_')
+      const jobRecord = workflowJob(workflow, job)
+      expect(String(jobRecord.if)).toContain('vars.MERGE_POLICY_')
+      // The deepseek-harness-check action repository is unavailable, so the job runs an inline step that fails
+      // loud until the owner restores it and the step is re-pinned to an audited commit SHA.
+      for (const step of stepsOf(jobRecord)) {
+        expect(typeof step.uses === 'string' ? step.uses.includes('deepseek-harness-check') : false).toBe(false)
+      }
+      const placeholder = stepsOf(jobRecord).find(step => typeof step.name === 'string' && step.name.endsWith('check unavailable'))
+      if (placeholder === undefined || typeof placeholder.run !== 'string') throw new TypeError(`${file} ${job} must fail loud while the check action is unavailable`)
+      expect(placeholder.run).toContain('exit 1')
     }
   })
 
@@ -2306,9 +2272,10 @@ describe('Policy workflows', () => {
     if (!isRecord(job) || !isRecord(job.permissions)) throw new TypeError('the approve job must declare permissions')
     expect(job.name).toBe('Approve Check')
     expect(job.permissions.checks).toBe('write')
-    const check = stepsOf(job).find(step => typeof step.uses === 'string' && step.uses.startsWith('deepseek-harness/deepseek-harness-check@'))
-    if (check === undefined || !isRecord(check.env)) throw new TypeError('the job must run the check action with env')
-    expect(String(check.env.CHECK_MODE)).toContain('vars.MERGE_POLICY_HEAD_DIFF')
+    expect(String(job.if)).toContain('vars.MERGE_POLICY_HEAD_DIFF')
+    const placeholder = stepsOf(job).find(step => step.name === 'Merge-policy review check unavailable')
+    if (placeholder === undefined || typeof placeholder.run !== 'string') throw new TypeError('the job must fail loud while the check action is unavailable')
+    expect(placeholder.run).toContain('exit 1')
     expect(JSON.stringify(workflow)).not.toContain('MERGE_POLICY_REVIEW')
   })
 

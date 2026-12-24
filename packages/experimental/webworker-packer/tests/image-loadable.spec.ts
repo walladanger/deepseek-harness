@@ -79,9 +79,8 @@ describe('preview example overlays', () => {
 
 /**
  * The pack consumes built `lib/` output. An unbuilt checkout (both coverage
- * lanes run before any build) self-skips; the serial-windows complete
- * reference routes this suite through its post-build uninstrumented gate, and
- * preview builds exercise the same path against complete real artifacts.
+ * lanes run before any build) self-skips; preview builds exercise this
+ * suite's post-build uninstrumented gate against complete real artifacts.
  */
 // The subject is zero-dep, but its peer/dependency closure (cordis, loader,
 // include, cosmokit) must also be built: on the complete lane

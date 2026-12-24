@@ -49,6 +49,8 @@ export function zoneOffsetMinutes(timeZone: string, instant: string): number {
  * without distinguishing anything.
  * @param instant - ISO instant the fixture formats.
  * @param deviceZone - zone to differ from; defaults to the runner's own zone.
+ * @param excluded - candidate names the selection must skip even when their offset
+ * differs, for cases where one candidate name carries a second distinct role.
  * @returns a candidate zone whose offset differs at that instant.
  * @throws Error when no candidate zone differs at that instant, so the fixture
  * fails with its reason instead of comparing a wall clock with itself.
@@ -56,9 +58,11 @@ export function zoneOffsetMinutes(timeZone: string, instant: string): number {
 export function zoneDifferingFrom(
   instant: string,
   deviceZone: string = Intl.DateTimeFormat().resolvedOptions().timeZone,
+  excluded: readonly string[] = [],
 ): string {
   const deviceOffset = zoneOffsetMinutes(deviceZone, instant)
-  const chosen = CANDIDATE_ZONES.find(zone => zoneOffsetMinutes(zone, instant) !== deviceOffset)
+  const chosen = CANDIDATE_ZONES.find(zone => !excluded.includes(zone)
+    && zoneOffsetMinutes(zone, instant) !== deviceOffset)
   if (chosen === undefined) {
     throw new Error(`No fixture zone differs from ${deviceZone} at ${instant}; add one to CANDIDATE_ZONES.`)
   }

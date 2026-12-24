@@ -19,7 +19,8 @@ jobs:
       base_sha: ${{ steps.check.outputs.base_sha }}
       since: ${{ steps.check.outputs.since }}
     steps:
-      # The head checkout is only the Git repository the check fetches into; it needs no files and runs no code.
+      # The head checkout and Node setup are scaffolding for the unavailable check action; they need no files and
+      # run no code.
       - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -33,14 +34,14 @@ jobs:
           node-version: '^24.22.3'
           package-manager-cache: false
 
+      # The deepseek-harness-check action repository is unavailable, so no ref to it is trusted: until the owner
+      # restores it and this step is re-pinned to an audited commit SHA, the check fails loudly instead of letting
+      # anyone who creates a repository at that path run code here.
       - id: check
-        uses: deepseek-harness/deepseek-harness-check@master
-        env:
-          CHECK_MODE: ${{ vars.MERGE_POLICY_MASTER_DIFF }}
-        with:
-          check: master-diff
-          base-branch: ${{ github.event.pull_request.base.ref }}
-          head-sha: ${{ github.event.pull_request.head.sha }}
+        name: Merge-policy check unavailable
+        run: |
+          echo "::error title=Policy::the deepseek-harness-check action repository is unavailable, so the master diff check cannot run"
+          exit 1
 
   pre-merge:
     name: Pre-Merge Check

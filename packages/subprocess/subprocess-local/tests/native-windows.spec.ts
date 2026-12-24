@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, onTestFinished } from 'vitest'
 import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { targetEnvironment } from '../src/runner-launch.ts'
 import { bindManagedProcess } from '../src/spawn.ts'
@@ -212,6 +212,16 @@ describe.skipIf(!windowsNative)('Windows Job native containment', () => {
   })
 
   it('preserves missing-target and invalid-executable rejection errors', async () => {
+    // The runner child inherits this process's environment, and
+    // NoDefaultCurrentDirectoryInExePath disables the target-cwd probe for relative
+    // names. Strip the inherited variable so the relative case does not depend on host
+    // configuration, and restore the exact prior state when the test ends.
+    const inheritedExePathPolicy = Object.entries(process.env)
+      .filter(([key, value]) => key.toUpperCase() === 'NODEFAULTCURRENTDIRECTORYINEXEPATH' && value !== undefined)
+    for (const [key] of inheritedExePathPolicy) Reflect.deleteProperty(process.env, key)
+    onTestFinished(() => {
+      for (const [key, value] of inheritedExePathPolicy) process.env[key] = value
+    })
     const relativeExecutable = `relative-node-${String(Date.now())}.exe`
     copyFileSync(process.execPath, join(scratch, relativeExecutable))
     const relative = spec([relativeExecutable, '-e', 'process.exit(17)'])

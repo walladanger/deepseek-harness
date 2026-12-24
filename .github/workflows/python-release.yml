@@ -29,6 +29,7 @@ jobs:
     with:
       targets: node24-linux-x64,node24-linux-arm64,node24-macos-arm64,node24-macos-x64,node24-win-x64
       release: true
+    timeout-minutes: 60
 
   python-compat:
     name: Python ${{ matrix.python }} / installed SDK
@@ -207,7 +208,7 @@ jobs:
           mv dist/deepseek_harness_runtime_bin-*.whl dist/runtime/
 
       - name: Publish runtime wheels
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           packages-dir: dist/runtime/
           # Public attestations reveal the private publisher repository. OIDC
@@ -242,7 +243,7 @@ jobs:
           mv dist/deepseek_harness_sdk-*.whl dist/sdk/
 
       - name: Publish SDK wheel
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           packages-dir: dist/sdk/
           attestations: false
