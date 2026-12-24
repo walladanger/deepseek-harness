@@ -24,7 +24,7 @@ import { en, zh } from '../src/client/task-manager-locales.ts'
 import css from '../src/client/TaskManagerPage.module.css'
 import modalCss from '../../ui-primitives/src/client/Modal.module.css'
 import pluginsCss from '../../ui-plugin-manager/src/client/PluginManagerPage.module.css'
-import { pinSystemZone } from './zone-fixture.ts'
+import { pinSystemZone, zoneDifferingFrom } from './zone-fixture.ts'
 
 /** The Modal layer's own padding, which the delete dialog's cap has to clear. */
 const MODAL_LAYER_PADDING = 24
@@ -133,6 +133,12 @@ afterEach(() => {
 
 /** Device zone the cases pin. */
 const DEVICE_ZONE = 'Asia/Shanghai'
+/**
+ * The zone this runner's `Intl.DateTimeFormat` actually formats with, captured at
+ * module scope because `pinSystemZone` mocks `resolvedOptions()` reporting only and
+ * the pin never moves the formatter's own zone.
+ */
+const RUNNER_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone
 /** Reference instant for static schedule assertions; timers retain their real scheduling. */
 const FIXTURE_NOW = Date.parse('2026-09-18T12:00:00.000Z')
 /** Elements whose `scrollIntoView` the open pickers called, in call order. */
@@ -1771,26 +1777,31 @@ describe('Task manager details', () => {
   })
 
   it('states the next run in the device zone even when the rule stores another one', () => {
-    const stored: Entry = { ...daily, rrule: 'DTSTART;TZID=America/New_York:20261001T230000\nRRULE:FREQ=DAILY' }
+    // The rule zone's offset differs from the zone the runner formats with at the
+    // fixture instant, chosen by offset rather than by name so its wall clock stays
+    // distinguishable from the device-zone stamp on every host, and it skips the
+    // pinned device zone's name so the frequency text states the rule zone.
+    const ruleZone = zoneDifferingFrom(daily.scheduledAt, RUNNER_ZONE, [DEVICE_ZONE])
+    const stored: Entry = { ...daily, rrule: `DTSTART;TZID=${ruleZone}:20261001T230000\nRRULE:FREQ=DAILY` }
     mount({ records: [stored] })
     const locale = en['time.locale']
-    const ruleZone = new Intl.DateTimeFormat(locale, {
-      timeZone: 'America/New_York', month: 'short', day: 'numeric', year: 'numeric',
+    const ruleWall = new Intl.DateTimeFormat(locale, {
+      timeZone: ruleZone, month: 'short', day: 'numeric', year: 'numeric',
       hour: '2-digit', minute: '2-digit', hour12: false,
     }).format(Date.parse(stored.scheduledAt))
     const device = absoluteNextRun(stored.scheduledAt, en)
     // The reader compares the target with their own clock, so the stamp names the
     // device-zone instant rather than the wall clock the rule's own zone states.
-    expect(device).not.toBe(ruleZone)
+    expect(device).not.toBe(ruleWall)
     expect(screen.getByRole('list').querySelector('time')?.textContent).toBe(device)
     fireEvent.click(screen.getByRole('button', { name: daily.title }))
     const detail = screen.getByRole('complementary', { name: en['detail.label'] })
     expect(nextRunTime(detail)?.textContent).toBe(device)
     // The rule keeps stating its own zone where the zone belongs.
     const frequency = frequencyText(stored, en)
-    expect(frequency).toContain(zoneLabel('America/New_York', makeTranslate(en)))
+    expect(frequency).toContain(zoneLabel(ruleZone, makeTranslate(en)))
     expect(within(detail).getByRole('button', { name: new RegExp('^' + en['timing.zone'] + ' ') }).textContent)
-      .toContain(zoneLabel('America/New_York', makeTranslate(en)))
+      .toContain(zoneLabel(ruleZone, makeTranslate(en)))
   })
 
   /**
