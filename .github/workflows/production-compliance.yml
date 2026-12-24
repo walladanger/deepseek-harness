@@ -5,6 +5,9 @@ on:
     branches:
       - feature/native-local-models-agent-workspace
       - docs/production-agent-guide
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:

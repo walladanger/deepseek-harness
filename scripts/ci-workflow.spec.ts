@@ -326,7 +326,7 @@ describe('CI workflow', () => {
     expect(steps[preparation]).not.toHaveProperty('continue-on-error', true)
   })
 
-  it.each(['ci.yml', 'ci-master.yml', 'e2e.yml', 'release.yml', 'release-vendor.yml'])(
+  it.each(['ci.yml', 'ci-master.yml', 'e2e.yml', 'release.yml', 'release-vendor.yml', 'production-compliance.yml'])(
     '%s cancels superseded validation runs without crossing workflow or ref boundaries', (name) => {
       const workflow = loadWorkflow('.github/workflows/' + name)
       expect(workflow.concurrency).toEqual({
@@ -335,6 +335,14 @@ describe('CI workflow', () => {
       })
     },
   )
+
+  it('pr-check-on-base-branch.yml cancels superseded rechecks on the same branch', () => {
+    const policy = loadWorkflow('.github/workflows/pr-check-on-base-branch.yml')
+    expect(policy.concurrency).toEqual({
+      group: 'pr-check-on-base-branch-${{ github.ref_name }}',
+      'cancel-in-progress': true,
+    })
+  })
 
   it('cancels reusable CI builds without cancelling release-owned builds', () => {
     const workflow = loadWorkflow('.github/workflows/build-exe-for-python-sdk.yml')
