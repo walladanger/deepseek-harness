@@ -23,8 +23,10 @@ jobs:
           node-version: '^24.22.3'
           package-manager-cache: false
 
-      - uses: deepseek-harness/deepseek-harness-check@master
-        with:
-          check: recheck
-          base-branch: ${{ github.ref_name }}
-          recheck-label-token: ${{ secrets.DSH_RECHECK_LABEL_TOKEN }}
+      # The deepseek-harness-check action repository is unavailable, so no ref to it is trusted: until the owner
+      # restores it and this step is re-pinned to an audited commit SHA, the recheck fails loudly instead of
+      # letting anyone who creates a repository at that path run code here.
+      - name: Merge-policy recheck unavailable
+        run: |
+          echo "::error title=Policy::the deepseek-harness-check action repository is unavailable, so the recheck cannot run"
+          exit 1

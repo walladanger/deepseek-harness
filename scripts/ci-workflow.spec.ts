@@ -2221,7 +2221,7 @@ describe('Policy workflows', () => {
     return steps.filter(isRecord)
   }
 
-  it.each(workflows)('%s runs each check from master and reads its mode from a repository variable', (file, jobs) => {
+  it.each(workflows)('%s gates each check on a repository variable and trusts no ref of the unavailable check action', (file, jobs) => {
     const workflow = loadWorkflow('.github/workflows/' + file)
     expect(Object.keys(workflow).filter(key => key !== 'name')).toEqual(['on', 'permissions', 'concurrency', 'jobs'])
     const events = workflow.on
@@ -2229,9 +2229,16 @@ describe('Policy workflows', () => {
     expect(events).not.toHaveProperty('pull_request')
     expect(events).toHaveProperty('pull_request_target')
     for (const job of jobs) {
-      const check = stepsOf(workflowJob(workflow, job)).find(step => typeof step.uses === 'string' && step.uses.startsWith('deepseek-harness/deepseek-harness-check@'))
-      if (check === undefined || !isRecord(check.env)) throw new TypeError(`${file} ${job} must run the check action with env`)
-      expect(String(check.env.CHECK_MODE)).toContain('vars.MERGE_POLICY_')
+      const jobRecord = workflowJob(workflow, job)
+      expect(String(jobRecord.if)).toContain('vars.MERGE_POLICY_')
+      // The deepseek-harness-check action repository is unavailable, so the job runs an inline step that fails
+      // loud until the owner restores it and the step is re-pinned to an audited commit SHA.
+      for (const step of stepsOf(jobRecord)) {
+        expect(typeof step.uses === 'string' ? step.uses.includes('deepseek-harness-check') : false).toBe(false)
+      }
+      const placeholder = stepsOf(jobRecord).find(step => typeof step.name === 'string' && step.name.endsWith('check unavailable'))
+      if (placeholder === undefined || typeof placeholder.run !== 'string') throw new TypeError(`${file} ${job} must fail loud while the check action is unavailable`)
+      expect(placeholder.run).toContain('exit 1')
     }
   })
 
@@ -2257,9 +2264,10 @@ describe('Policy workflows', () => {
     if (!isRecord(job) || !isRecord(job.permissions)) throw new TypeError('the approve job must declare permissions')
     expect(job.name).toBe('Approve Check')
     expect(job.permissions.checks).toBe('write')
-    const check = stepsOf(job).find(step => typeof step.uses === 'string' && step.uses.startsWith('deepseek-harness/deepseek-harness-check@'))
-    if (check === undefined || !isRecord(check.env)) throw new TypeError('the job must run the check action with env')
-    expect(String(check.env.CHECK_MODE)).toContain('vars.MERGE_POLICY_HEAD_DIFF')
+    expect(String(job.if)).toContain('vars.MERGE_POLICY_HEAD_DIFF')
+    const placeholder = stepsOf(job).find(step => step.name === 'Merge-policy review check unavailable')
+    if (placeholder === undefined || typeof placeholder.run !== 'string') throw new TypeError('the job must fail loud while the check action is unavailable')
+    expect(placeholder.run).toContain('exit 1')
     expect(JSON.stringify(workflow)).not.toContain('MERGE_POLICY_REVIEW')
   })
 
