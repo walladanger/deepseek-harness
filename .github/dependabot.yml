@@ -12,6 +12,14 @@ updates:
       timezone: "Asia/Shanghai"
     cooldown:
       default-days: 30
+    groups:
+      # Minor+patch updates gather into one PR; majors stay individual for review.
+      npm-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
     labels:
       - "kind/dependency"
       - "area/infra"
@@ -36,6 +44,14 @@ updates:
       timezone: "Asia/Shanghai"
     cooldown:
       default-days: 30
+    groups:
+      # Minor+patch updates gather into one PR; majors stay individual for review.
+      actions-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
     labels:
       - "kind/dependency"
       - "area/infra"
