@@ -17,6 +17,12 @@ name: E2E (real DeepSeek API)
 # job skipped by a job-level `if:` reports as a SUCCESSFUL check, so this
 # workflow is safe to use as a required status check if desired.
 #
+# Push and schedule runs additionally require the repository variable
+# DSH_E2E_ENABLED to equal `on`: while DEEPSEEK_API_KEY_EXTERNAL is unset,
+# those triggers skip instead of failing every master push and the nightly
+# cron. workflow_dispatch always runs, so a manual run still fails loud at the
+# preflight without the secret.
+#
 # SECURITY — NEVER change this trigger to `pull_request_target`. `pull_request`
 # checks out and runs the PR's HEAD code WITHOUT secrets for forks, which is what
 # keeps an untrusted fork from exfiltrating the key. `pull_request_target` runs
@@ -59,9 +65,13 @@ jobs:
     name: e2e
     # Run on every trusted event. Skip untrusted PRs (forks + Dependabot) where
     # the secret is withheld — they would otherwise hard-fail the preflight.
+    # Push and schedule runs additionally require vars.DSH_E2E_ENABLED == 'on'
+    # so an unset DEEPSEEK_API_KEY_EXTERNAL skips them instead of failing.
     if: >-
-      github.event_name != 'pull_request'
-      || !(github.event.pull_request.head.repo.fork || github.event.pull_request.user.login == 'dependabot[bot]')
+      (github.event_name == 'push' || github.event_name == 'schedule')
+        ? vars.DSH_E2E_ENABLED == 'on'
+        : github.event_name != 'pull_request'
+          || !(github.event.pull_request.head.repo.fork || github.event.pull_request.user.login == 'dependabot[bot]')
     # Profile e2e files can each own several complete dsh subprocess trees, so
     # four file workers preserve process/PTY headroom. Tests retain 120s/test
     # and retry 2; 45m still bounds retry storms against a slow API.
