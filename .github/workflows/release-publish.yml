@@ -35,11 +35,13 @@ jobs:
       reuse: true
       preset: production
       cua_macos_run_id: ${{ inputs.cua_macos_run_id }}
+    timeout-minutes: 60
 
   pack:
     name: Pack npm tarballs
     needs: cua-helper-macos
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: read
       actions: read
@@ -144,6 +146,7 @@ jobs:
     name: Publish to npm
     needs: pack
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     # Required reviewers and the allowed tags live on the environment; this is
     # the only job in the sequence that can write to the registry.
     environment: npm-publish

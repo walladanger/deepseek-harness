@@ -37,6 +37,7 @@ jobs:
     uses: ./.github/workflows/build-exe-for-ssh-helper.yml
     with:
       targets: node24-linux-x64,node24-linux-arm64,node24-macos-arm64,node24-macos-x64
+    timeout-minutes: 60
 
   # These native runtime carriers are post-merge checks; release keeps all targets.
   python-runtime:
@@ -48,6 +49,7 @@ jobs:
       ci: true
     secrets:
       DEEPSEEK_API_KEY_EXTERNAL: ${{ secrets.DEEPSEEK_API_KEY_EXTERNAL }}
+    timeout-minutes: 60
 
   # Wine runs on master pushes or an explicit suite=wine dispatch.
   windows:
@@ -136,6 +138,7 @@ jobs:
     if: false
     name: serial / macos
     runs-on: macos-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7.0.1
 

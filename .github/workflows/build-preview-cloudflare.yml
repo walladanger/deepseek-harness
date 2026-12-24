@@ -42,6 +42,7 @@ jobs:
     runs-on: >-
       ${{ vars.DSH_CI_FAILOVER_LINUX == 'blacksmith' && 'blacksmith-4vcpu-ubuntu-2404'
           || 'ubuntu-24.04' }}
+    timeout-minutes: 60
     name: cloudflare pages preview
     steps:
       # The pull_request checkout is the merge commit; depth 2 brings its first

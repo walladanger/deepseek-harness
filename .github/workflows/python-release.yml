@@ -29,6 +29,7 @@ jobs:
     with:
       targets: node24-linux-x64,node24-linux-arm64,node24-macos-arm64,node24-macos-x64,node24-win-x64
       release: true
+    timeout-minutes: 60
 
   python-compat:
     name: Python ${{ matrix.python }} / installed SDK

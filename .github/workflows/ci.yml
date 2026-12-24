@@ -84,6 +84,7 @@ jobs:
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
           || github.event.repository.fork && 'ubuntu-24.04'
           || 'dsh-ubuntu-24-04-16core' }}
+    timeout-minutes: 60
     name: node 24 / static
     env:
       # Shared hosts expose host CPUs, not an isolated allocation.
@@ -160,6 +161,7 @@ jobs:
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
           || github.event.repository.fork && 'ubuntu-24.04'
           || 'dsh-ubuntu-24-04-16core' }}
+    timeout-minutes: 60
     # Two instrumented file shards run on separate runners; the first also
     # runs the uninstrumented heavy suites. node-24-coverage-report merges the
     # shard blobs and owns the thresholds and the duration history.
@@ -296,6 +298,7 @@ jobs:
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
           || github.event.repository.fork && 'ubuntu-24.04'
           || 'dsh-ubuntu-24-04-8core' }}
+    timeout-minutes: 30
     name: node 24 / coverage report
     steps:
       # Runner cleanup owns tool caches and fixtures, including cancelled runs.
@@ -375,6 +378,7 @@ jobs:
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
           || github.event.repository.fork && 'ubuntu-24.04'
           || 'dsh-ubuntu-24-04-16core' }}
+    timeout-minutes: 30
     name: node 24 / lint
     env:
       # Shared hosts expose host CPUs, not an isolated allocation.
@@ -557,6 +561,7 @@ jobs:
     runs-on: >-
       ${{ vars.DSH_CI_FAILOVER_LINUX == 'blacksmith' && 'blacksmith-2vcpu-ubuntu-2404'
           || 'ubuntu-latest' }}
+    timeout-minutes: 15
     name: node 24 / benchmark report
     steps:
       - uses: actions/checkout@v7.0.1
@@ -606,6 +611,7 @@ jobs:
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
           || github.event.repository.fork && 'ubuntu-24.04'
           || 'dsh-ubuntu-24-04-16core' }}
+    timeout-minutes: 60
     name: node 24 / build
     env:
       # Shared hosts expose host CPUs, not an isolated allocation.
@@ -714,6 +720,7 @@ jobs:
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
           || github.event.repository.fork && 'ubuntu-24.04'
           || 'dsh-ubuntu-24-04-16core' }}
+    timeout-minutes: 60
     name: node 24 / snapshots and artifacts
     env:
       # Shared hosts expose host CPUs, not an isolated allocation.
@@ -851,6 +858,7 @@ jobs:
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
           || github.event.repository.fork && 'ubuntu-24.04'
           || 'dsh-ubuntu-24-04-16core' }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -1020,6 +1028,7 @@ jobs:
           && github.event.pull_request.user.login != 'dependabot[bot]'
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
           || matrix.runner }}
+    timeout-minutes: 60
     name: ${{ matrix.name }}
     env:
       DSH_GATE_CONCURRENCY: ${{ matrix.gate_concurrency }}
@@ -1143,6 +1152,7 @@ jobs:
           && github.event.pull_request.user.login != 'dependabot[bot]'
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
           || 'ubuntu-latest' }}
+    timeout-minutes: 15
     needs: [publisher-isolated, node-24, node-24-coverage-report, node-24-lint, node-24-bench, node-24-build, node-24-consumers, node-24-web-snapshot, node-compat]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     steps:

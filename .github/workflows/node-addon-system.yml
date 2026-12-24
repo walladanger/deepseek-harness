@@ -45,6 +45,7 @@ jobs:
   matrix:
     name: Matrix
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       ci: ${{ steps.matrix.outputs.ci }}
     steps:
@@ -57,6 +58,7 @@ jobs:
     name: ${{ matrix.platform }}
     needs: matrix
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.matrix.outputs.ci) }}

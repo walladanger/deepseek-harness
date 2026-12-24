@@ -25,6 +25,7 @@ jobs:
   pack:
     name: Pack npm tarballs
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       # Complete history: the release scripts read tags.
       - uses: actions/checkout@v7.0.1
@@ -85,6 +86,7 @@ jobs:
     name: Publish to npm
     needs: pack
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     environment: npm-publish
     concurrency:
       group: Release-publish
