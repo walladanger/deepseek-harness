@@ -1,24 +1,14 @@
 /**
- * Settings shell root: the sidebar-foot trigger row plus the centered modal
- * panel with the section nav rail. In browsers below 768px the panel fills
- * the viewport and the rail turns into a horizontal strip; Windows and macOS
- * desktop windows retain the rail
- * (SettingsRoot.module.css). The shell is a pure composition face —
- * slot-owned text (trigger label, panel title, close label, sections) arrives
- * from registrants through slots; accessible names resolve from localized
- * content (trigger: shell locale; dialog: aria-labelledby the title node;
- * close: visually-hidden slot text). Modal open state and the active section
- * id belong to the declared owner store; the onboarding coordinator mounts
- * exactly one ordered registrant while the sessions-derived empty-Hero fact
- * is active. Visible dialog chrome belongs to the step, so a
- * mounted-but-deciding step paints nothing here.
+ * Renders the Settings trigger and modal around registered sections. Mount only the active onboarding step
+ * and leave its dialog to the step so pending decisions show no empty panel.
+ * @see [Onboarding steps](../../README.md#onboarding-steps)
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import {
   ConnectionIndicator, Tooltip, useModalLayer,
   IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconCloseOutlineRegular, IconDataOutlineMedium,
-  IconPersonalizationOutlineMedium, IconRemoteConnectionOutlineMedium, IconSettingsOutlineMedium, IconUserOutlineMedium,
+  IconRemoteConnectionOutlineMedium, IconSettingsOutlineMedium, IconUserOutlineMedium,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ConnectionIndicatorState } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SettingsRootComponentProps, SettingsSectionRow } from './shell-contract.ts'
@@ -35,7 +25,6 @@ function navIcon(id: string) {
   if (id === 'account') return <IconUserOutlineMedium size={16} />
   if (id === 'models') return <IconDataOutlineMedium size={16} />
   if (id === 'agent-presets') return <IconAgentPresetOutlineMedium size={16} />
-  if (id === 'plugins') return <IconPersonalizationOutlineMedium size={16} />
   if (id === 'archived-sessions') return <IconArchiveOutlineMedium size={16} />
   if (id === 'remote-connection') return <IconRemoteConnectionOutlineMedium size={16} />
   return <IconSettingsOutlineMedium size={16} />
@@ -57,9 +46,13 @@ type PanelProps = {
  * the panel's).
  */
 function SettingsPanel({ rows, renderSlot, renderFactorySlot, activeId, onSelect, onClose }: PanelProps) {
-  // Entries can unmount underneath the requested id, so the render-time
+  // Opened without a requested section, the panel shows the first row and keeps showing that section when another
+  // row registers ahead of it, as the account section does once a sign-in completes.
+  const [openedOn] = useState(() => rows[0]?.id)
+  const wanted = activeId ?? openedOn
+  // Entries can unmount underneath the wanted id, so the render-time
   // projection falls back to the first row when the id is gone.
-  const active = rows.find(r => r.id === activeId)?.id ?? rows[0]?.id
+  const active = rows.find(r => r.id === wanted)?.id ?? rows[0]?.id
   const titleId = useId()
 
   const panel = useRef<HTMLDivElement>(null)

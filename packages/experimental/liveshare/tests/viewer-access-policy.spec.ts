@@ -42,19 +42,20 @@ const CALL = { request: {} }
  * set, so the two are read together when a role changes.
  */
 const GLOBAL_ACTIONS = [
-  'commands/list', 'llm/listConfigurableProviders', 'llm/listProviders', 'session/canOpenWorkspacePath',
-  'session/control', 'session/list', 'session/modelCatalog', 'pluginEvents/follow',
+  'commands/list', 'llm/listConfigurableProviders', 'llm/listProviders', 'desktopFiles/canOpen',
+  'session/control', 'session/list', 'models/catalog', 'pluginEvents/follow',
   'productAnalytics/enabled', 'productAnalytics/report', 'productAnalytics/watchPolicy',
   'speech/cancelPreparation', 'speech/catalog', 'speech/follow', 'speech/prepare', 'speech/transcribe',
   'workspace/follow',
 ] as const
 /** Session reads the served page's startup and render paths need; see {@link GLOBAL_ACTIONS}. */
 const SESSION_READS = [
+  'agentPresets/label',
   'commands/list', 'fileReferences/list', 'fileUploads/upload', 'goals/get', 'goals/edit',
   'goals/clear', 'goals/complete', 'goals/create', 'goals/pause', 'goals/resume', 'job/list', 'job/follow',
   'session/attachment', 'session/control',
   'session/events', 'session/follow', 'session/list', 'session/observeEvent', 'session/observeProjections',
-  'session/observeState', 'session/page', 'session/projections', 'session/state', 'session/wait',
+  'session/observeState', 'session/projections', 'session/state', 'session/wait',
   'sessionReferenceResolver/candidates', 'userQuestions/answer', 'userQuestions/attachWait',
   'skills/list', 'toolResults/watch',
   'workspace/follow',
@@ -96,11 +97,13 @@ const catalogGroup = (endpoints: readonly RemoteAccessEndpoint[] = []): Shareabl
 interface CapabilityState {
   catalog: ShareablePluginCatalog[]
   policies: ViewerPluginPolicy[]
+  /** How many times the policy read the offer. */
+  offerReads: number
 }
 
 function facts(
   options: FixtureOptions = {},
-  capabilities: CapabilityState = { catalog: [], policies: [] },
+  capabilities: CapabilityState = { catalog: [], policies: [], offerReads: 0 },
 ): ViewerAccessFacts {
   const children: ForkRecord[] = [
     { childSessionId: 'own-child', shareId: 'share', sourceSessionId: 'source', boundary: 1, creator: reader, createdAt: '' },
@@ -137,7 +140,10 @@ function facts(
       { id: brandString<WorkspaceId>('child-ws'), sessionIds: [brandString<SessionId>('own-child')] },
       { id: brandString<WorkspaceId>('private-ws'), sessionIds: [brandString<SessionId>('private'), brandString<SessionId>('other-child')] },
     ],
-    offeredPlugins: () => capabilities.catalog,
+    offeredEndpoints: () => {
+      capabilities.offerReads += 1
+      return capabilities.catalog
+    },
   }
 }
 
@@ -147,7 +153,7 @@ async function fixture(options: FixtureOptions = {}) {
   await ctx.plugin(TypertRegistry)
   await ctx.plugin(RemoteAccessService)
   const access = ctx.remoteAccess
-  const capabilities: CapabilityState = { catalog: [], policies: [] }
+  const capabilities: CapabilityState = { catalog: [], policies: [], offerReads: 0 }
   access.registerPolicy('share-viewer', createViewerAccessPolicy(facts(options, capabilities)))
   const replace = <T>(target: T[], groups: readonly T[]) => {
     target.splice(0, target.length, ...groups)
@@ -166,6 +172,8 @@ async function fixture(options: FixtureOptions = {}) {
     offer: (groups: readonly ShareablePluginCatalog[]) => { replace(capabilities.catalog, groups) },
     /** What this share's owner selected in the share panel. */
     select: (policies: readonly ViewerPluginPolicy[]) => { replace(capabilities.policies, policies) },
+    /** How many times the policy has read the offer so far. */
+    offerReads: () => capabilities.offerReads,
   }
 }
 
@@ -181,7 +189,7 @@ describe('share reader access policy', () => {
   ] as const)('binds nothing and reports the share refusal while the share does not serve the reader (%o)', async (options, reason) => {
     const { decide, grants } = await fixture(options)
     expect(decide('session/list', GLOBAL)).toEqual(deny(reason))
-    expect(decide('session/page', session('source'))).toEqual(deny(reason))
+    expect(decide('session/events', session('source'))).toEqual(deny(reason))
     expect(decide('session/prompt', session('source'), CALL)).toEqual(deny(reason))
     expect(decide('event:api-session/status', session('source'))).toEqual(deny(reason))
     expect(grants()).toEqual([])
@@ -190,7 +198,7 @@ describe('share reader access policy', () => {
   it('allows the global reads and refuses every other action on the global resource as read-only', async () => {
     const { decide } = await fixture()
     for (const action of GLOBAL_ACTIONS) expect(decide(action, GLOBAL)).toEqual(ALLOW)
-    for (const action of ['settings/describe', 'goals/get', 'session/page', 'session/follow', 'session/create',
+    for (const action of ['settings/describe', 'goals/get', 'session/events', 'session/follow', 'session/create',
       'session/search', 'event:api-session/status'] as const) {
       expect(decide(action, GLOBAL)).toEqual(deny('liveshare/read-only'))
     }
@@ -257,7 +265,7 @@ describe('share reader access policy', () => {
     for (const action of SESSION_READS) expect(decide(action, session('second'))).toEqual(ALLOW)
     expect(decide('session/prompt', session('second'), CALL)).toEqual(ALLOW)
     expect(decide('session/fork', session('second'), CALL)).toEqual(ALLOW)
-    expect(decide('session/page', session('private'))).toEqual(deny('liveshare/read-only'))
+    expect(decide('session/events', session('private'))).toEqual(deny('liveshare/read-only'))
   })
 
   it('forwards Session notifications about the shared Session and the reader’s own forks only', async () => {
@@ -372,7 +380,7 @@ describe('share reader access policy', () => {
 
   it('reads a share whose tier this host cannot establish, and drives nothing of it', async () => {
     const { decide } = await fixture({ mode: null })
-    expect(decide('session/page', session('source'))).toEqual(ALLOW)
+    expect(decide('session/events', session('source'))).toEqual(ALLOW)
     expect(decide('session/prompt', session('source'), CALL)).toEqual(deny('source-write-unavailable'))
     // The switch is independent of the tier, so forking still answers for it.
     expect(decide('session/fork', session('source'), CALL)).toEqual(ALLOW)
@@ -589,6 +597,18 @@ describe('plugin policies a share exposes', () => {
     offer([])
     select([{ plugin: PLUGIN, mode: 'selected', endpoints: [READABLE] }])
     expect(decide(READABLE, GLOBAL)).toEqual(deny('liveshare/read-only'))
+  })
+
+  it('reads the offer only while the share exposes plugin methods', async () => {
+    const { decide, grants, offer, select, offerReads } = await fixture()
+    offer([catalogGroup([READABLE])])
+    expect(decide('session/events', session('source'))).toEqual(ALLOW)
+    expect(decide(READABLE, GLOBAL)).toEqual(deny('liveshare/read-only'))
+    expect(grants().length).toBeGreaterThan(0)
+    expect(offerReads()).toBe(0)
+    select([{ plugin: PLUGIN, mode: 'all' }])
+    expect(decide(READABLE, GLOBAL)).toEqual(ALLOW)
+    expect(offerReads()).toBeGreaterThan(0)
   })
 
   it('stops exposing an endpoint when the catalog withdraws it', async () => {

@@ -1,3 +1,6 @@
+import { AuxiliaryModel } from '@deepseek-ai/dsh-auxiliary-model'
+import * as ModelSlot from '@deepseek-ai/dsh-auxiliary-model/slot'
+import { liveConfig } from '../../../settings/settings/tests/live-config.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import LlmRuntime, { createUserMessage, isAgentLoopRequest, LlmAdapter, type ReasoningEffortId, type ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -7,12 +10,15 @@ import type {
   LlmResolvedModelInfo,
   StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import SessionStore, { type SessionId } from '@deepseek-ai/dsh-session'
+import { type SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { SessionTitleProviderId } from '@deepseek-ai/dsh-session-title/types'
 import type { SessionTitleProviderRequest } from '@deepseek-ai/dsh-session-title'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import {
+  bindSessionTitleModel,
   executeSessionTitleLlm,
   resolveSessionTitleLlmConfig,
   SESSION_TITLE_TIMEOUT_CODE,
@@ -96,26 +102,15 @@ const CONFIG = {
   timeoutMs: 1_000,
 } as const
 
-/** Leaves reasoning unselected, as a provider with no preference would. */
-const NO_EFFORT_SELECTOR = (): ReasoningEffortId | undefined => undefined
-
-/** Selects the route's least advertised effort, as both shipped providers do. */
-const FLOOR_SELECTOR = (model: Readonly<LlmResolvedModelInfo>): ReasoningEffortId | undefined =>
-  model.reasoning?.efforts[0]?.id
-
-/** Selects the route's greatest effort, which the executor must not override. */
-const CEILING_SELECTOR = (model: Readonly<LlmResolvedModelInfo>): ReasoningEffortId | undefined =>
-  model.reasoning?.efforts.at(-1)?.id
-
 const TITLE_PROVIDER = brandString<SessionTitleProviderId>('test-title-provider')
 let nextSession = 0
 
-function request(
+async function request(
   ctx: Context,
   signal = new AbortController().signal,
   headerMaxTokens?: number,
-): SessionTitleProviderRequest {
-  const session = ctx.sessions.create(brandString<SessionId>(`title-call-${++nextSession}`))
+): Promise<SessionTitleProviderRequest> {
+  const session = await createLiveSession(ctx, { id: brandString<SessionId>(`title-call-${++nextSession}`) })
   session.append('turn/start', {
     turn: 1,
   })
@@ -145,21 +140,22 @@ function request(
   }
 }
 
-function requestWithoutRoute(ctx: Context, signal = new AbortController().signal): SessionTitleProviderRequest {
-  const routed = request(ctx, signal)
+async function requestWithoutRoute(ctx: Context, signal = new AbortController().signal): Promise<SessionTitleProviderRequest> {
+  const routed = await request(ctx, signal)
   return { session: routed.session, messages: routed.messages, signal }
 }
 
 /** Provider-prepared input attributing both fixture messages to one exact text. */
 function prepared(
+  ctx: Context,
   providerRequest: SessionTitleProviderRequest,
   overrides: Partial<SessionTitleLlmPreparedRequest> = {},
 ): SessionTitleLlmPreparedRequest {
   return {
+    slot: bindSessionTitleModel(ctx),
     system: 'Exact provider system prompt',
     input: 'Exact provider user input',
     messageSeqs: providerRequest.messages.map(message => message.seq),
-    selectReasoningEffort: NO_EFFORT_SELECTOR,
     ...overrides,
   }
 }
@@ -171,29 +167,54 @@ async function withScript(script: readonly StreamChunk[], reasoningEfforts?: rea
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(LlmRuntime)
   const adapter = new RecordingAdapter(script, undefined, reasoningEfforts)
   ctx.llm.registerAdapter(['current-route'], adapter)
   return { ctx, adapter }
 }
 
+it('gives title providers a built-in page unless they select their bundle', async () => {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  await ctx.plugin(LlmRuntime)
+  await ctx.plugin(AuxiliaryModel)
+  const builtin = await liveConfig(ctx, {
+    name: 'custom-title',
+    apply(owner: Context) { bindSessionTitleModel(owner) },
+  })
+  await ctx.fiber.await()
+  const [title] = ctx.auxiliaryModel.list()
+  expect(title).toMatchObject({
+    id: 'session-title', settingsNs: 'auxiliary-model-session-title', defaultEffort: 'lowest', notice: 'sessionLog',
+  })
+  expect(title).not.toHaveProperty('rowId')
+  await builtin.fiber.dispose()
+  const bundle = await liveConfig(ctx, {
+    name: 'bundle-title',
+    apply(owner: Context) { bindSessionTitleModel(owner, 'bundle') },
+  })
+  await ctx.fiber.await()
+  expect(ctx.auxiliaryModel.list()).toEqual([{ ...title, rowId: bundle.entry.options.id }])
+})
+
 describe('executeSessionTitleLlm', () => {
-  it('dispatches the prepared system and input, logs attribution, and forwards the provider reasoning selector', async () => {
+  it('logs the title request before dispatch and chooses the lowest effort without the auxiliary service', async () => {
     const ctx = new Context()
     onTestFinished(() => ctx.fiber.dispose())
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(LlmRuntime)
-    const providerRequest = request(ctx)
+    const providerRequest = await request(ctx)
     let requestWasLoggedAtDispatch = false
     const adapter = new RecordingAdapter(SCRIPT, () => {
       requestWasLoggedAtDispatch = providerRequest.session.snapshotEvents()
         .some(event => event.type === 'session/title-llm-request')
     }, ['off', 'low', 'high', 'max'])
     ctx.llm.registerAdapter(['current-route'], adapter)
-    const preparedRequest = prepared(providerRequest, {
+    const preparedRequest = prepared(ctx, providerRequest, {
       system: 'Provider-owned system instruction',
       input: 'Provider-owned user payload with 第二个问题',
-      selectReasoningEffort: FLOOR_SELECTOR,
     })
 
     const result = await executeSessionTitleLlm(
@@ -236,37 +257,35 @@ describe('executeSessionTitleLlm', () => {
       })
   })
 
-  it('forwards a different valid reasoning selector instead of choosing one itself', async () => {
-    const { ctx, adapter } = await withScript(SCRIPT, ['off', 'low', 'high', 'max'])
-    const providerRequest = request(ctx)
+  it('uses the lowest title effort even when the shared model requests high reasoning', async () => {
+    const { ctx, adapter } = await withScript(SCRIPT, ['off', 'low', 'high'])
+    const providerRequest = await request(ctx)
+    await ctx.plugin(AuxiliaryModel, { model: { provider: 'current-route', model: 'current-model' }, reasoningEffort: 'high' })
 
     await executeSessionTitleLlm(
       ctx,
       resolveSessionTitleLlmConfig(CONFIG),
       providerRequest,
       TITLE_PROVIDER,
-      prepared(providerRequest, { selectReasoningEffort: CEILING_SELECTOR }),
+      prepared(ctx, providerRequest),
     )
 
-    const options = adapter.requests[0]!
     const logged = providerRequest.session.snapshotEvents()
       .findLast(event => event.type === 'session/title-llm-request')?.data
-    expect(options.maxTokens).toBe(32)
-    expect(logged?.maxTokens).toBe(32)
-    expect(options.reasoningEffort).toBe(brandString<ReasoningEffortId>('max'))
-    expect(logged?.reasoningEffort).toBe(brandString<ReasoningEffortId>('max'))
+    expect(adapter.requests[0]?.reasoningEffort).toBe('off')
+    expect(logged?.reasoningEffort).toBe('off')
   })
 
   it('keeps the title output cap independent of a smaller conversation cap', async () => {
     const { ctx, adapter } = await withScript(SCRIPT)
-    const providerRequest = request(ctx, undefined, 8)
+    const providerRequest = await request(ctx, undefined, 8)
 
     await expect(executeSessionTitleLlm(
       ctx,
       resolveSessionTitleLlmConfig(CONFIG),
       providerRequest,
       TITLE_PROVIDER,
-      prepared(providerRequest),
+      prepared(ctx, providerRequest),
     )).resolves.toMatchObject({ model: { provider: 'current-route', model: 'current-model' } })
 
     expect(adapter.requests[0]?.maxTokens).toBe(32)
@@ -276,7 +295,7 @@ describe('executeSessionTitleLlm', () => {
 
   it('enforces the exact multibyte input byte limit before logging or dispatch', async () => {
     const { ctx, adapter } = await withScript(SCRIPT)
-    const providerRequest = request(ctx)
+    const providerRequest = await request(ctx)
     const input = '标题输入："番茄"'
     const inputBytes = Buffer.byteLength(input, 'utf8')
     expect(inputBytes).toBeGreaterThan(input.length)
@@ -286,7 +305,7 @@ describe('executeSessionTitleLlm', () => {
       resolveSessionTitleLlmConfig({ ...CONFIG, maxInputBytes: inputBytes - 1 }),
       providerRequest,
       TITLE_PROVIDER,
-      prepared(providerRequest, { input }),
+      prepared(ctx, providerRequest, { input }),
     )).rejects.toThrow(/input.*bytes.*maxInputBytes/i)
     expect(adapter.requests).toHaveLength(0)
     expect(providerRequest.session.snapshotEvents().some(event => event.type === 'session/title-llm-request')).toBe(false)
@@ -296,7 +315,7 @@ describe('executeSessionTitleLlm', () => {
       resolveSessionTitleLlmConfig({ ...CONFIG, maxInputBytes: inputBytes }),
       providerRequest,
       TITLE_PROVIDER,
-      prepared(providerRequest, { input }),
+      prepared(ctx, providerRequest, { input }),
     )
     expect(result.blocks).toHaveLength(1)
     expect(adapter.requests).toHaveLength(1)
@@ -304,14 +323,14 @@ describe('executeSessionTitleLlm', () => {
 
   it('keeps the configured output cap when the session request recorded a larger one', async () => {
     const { ctx, adapter } = await withScript(SCRIPT)
-    const providerRequest = request(ctx, undefined, 4_096)
+    const providerRequest = await request(ctx, undefined, 4_096)
 
     await expect(executeSessionTitleLlm(
       ctx,
       resolveSessionTitleLlmConfig(CONFIG),
       providerRequest,
       TITLE_PROVIDER,
-      prepared(providerRequest),
+      prepared(ctx, providerRequest),
     )).resolves.toBeDefined()
 
     expect(adapter.requests[0]?.maxTokens).toBe(32)
@@ -321,72 +340,79 @@ describe('executeSessionTitleLlm', () => {
     const ctx = new Context()
     onTestFinished(() => ctx.fiber.dispose())
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(LlmRuntime)
     const requests: GenerateOptions[] = []
     ctx.on('llm/stream', (options: GenerateOptions) => {
       requests.push(options)
       return (async function* (): AsyncIterable<StreamChunk> { yield * SCRIPT })()
     })
-    const providerRequest = request(ctx)
+    const providerRequest = await request(ctx)
 
     await expect(executeSessionTitleLlm(
       ctx,
       resolveSessionTitleLlmConfig(CONFIG),
       providerRequest,
       TITLE_PROVIDER,
-      prepared(providerRequest),
+      prepared(ctx, providerRequest),
     )).rejects.toMatchObject({ code: 'NO_ADAPTER' })
 
     expect(requests).toEqual([])
     expect(providerRequest.session.snapshotEvents().some(event => event.type === 'session/title-llm-request')).toBe(false)
   })
 
-  it('sends no effort when the provider reasoning selector leaves it unset', async () => {
-    const { ctx, adapter } = await withScript(SCRIPT, ['off', 'low'])
-    const providerRequest = request(ctx)
+  it('sends no reasoning effort when the selected model has no levels', async () => {
+    const { ctx, adapter } = await withScript(SCRIPT)
+    const providerRequest = await request(ctx)
 
     await expect(executeSessionTitleLlm(
       ctx,
       resolveSessionTitleLlmConfig(CONFIG),
       providerRequest,
       TITLE_PROVIDER,
-      prepared(providerRequest),
+      prepared(ctx, providerRequest),
     )).resolves.toBeDefined()
 
     expect(adapter.requests[0]).not.toHaveProperty('reasoningEffort')
   })
 
-  it('uses paired explicit overrides and bounds the final input before model dispatch', async () => {
+  it('uses the title slot model and effort and bounds the final input before model dispatch', async () => {
     const ctx = new Context()
     onTestFinished(() => ctx.fiber.dispose())
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(LlmRuntime)
-    const adapter = new RecordingAdapter(SCRIPT)
+    const adapter = new RecordingAdapter(SCRIPT, undefined, ['low', 'high'])
     ctx.llm.registerAdapter(['explicit-route'], adapter)
-    const oversized = request(ctx)
+    const oversized = await request(ctx)
     const rawInputBytes = Buffer.byteLength('x'.repeat(20), 'utf8')
     const config = resolveSessionTitleLlmConfig({
       ...CONFIG,
-      provider: 'explicit-route',
-      model: 'explicit-model',
       maxInputBytes: rawInputBytes,
     })
 
-    await expect(executeSessionTitleLlm(ctx, config, oversized, TITLE_PROVIDER, prepared(oversized, { input: 'x'.repeat(21) })))
+    const input = prepared(ctx, oversized, { input: 'x'.repeat(21) })
+    await expect(executeSessionTitleLlm(ctx, config, oversized, TITLE_PROVIDER, input))
       .rejects.toThrow(/input.*bytes.*maxInputBytes/i)
     expect(adapter.requests).toEqual([])
     expect(oversized.session.snapshotEvents().some(event => event.type === 'session/title-llm-request')).toBe(false)
 
     const withinLimit = resolveSessionTitleLlmConfig({ ...config, maxInputBytes: 1_000 })
-    const within = request(ctx)
-    await executeSessionTitleLlm(ctx, withinLimit, within, TITLE_PROVIDER, prepared(within, { input: 'x'.repeat(21) }))
+    await ctx.plugin(AuxiliaryModel)
+    await liveConfig(ctx, { ...ModelSlot, name: 'auxiliary-model-session-title' }, {
+      model: { provider: 'explicit-route', model: 'explicit-model' }, reasoningEffort: 'high',
+    })
+    const { session, messages, signal } = oversized
+    const within = { session, messages, signal }
+    await executeSessionTitleLlm(ctx, withinLimit, within, TITLE_PROVIDER, input)
     expect(adapter.requests[0]).toMatchObject({
       provider: 'explicit-route',
       model: 'explicit-model',
+      reasoningEffort: 'high',
     })
   })
 
-  it('requires every execution limit and a complete optional route pair', () => {
+  it('requires every execution limit and rejects local model settings', () => {
     expect(() => resolveSessionTitleLlmConfig(undefined as never)).toThrow(/configuration is required/)
     expect(() => resolveSessionTitleLlmConfig(null as never)).toThrow(/configuration is required/)
     expect(() => resolveSessionTitleLlmConfig('invalid' as never)).toThrow(/configuration is required/)
@@ -398,18 +424,10 @@ describe('executeSessionTitleLlm', () => {
       .toThrow(/maxOutputTokens.*positive integer/)
     expect(() => resolveSessionTitleLlmConfig({ ...CONFIG, timeoutMs: 0 }))
       .toThrow(/timeoutMs.*positive integer/)
-    expect(() => resolveSessionTitleLlmConfig({ ...CONFIG, provider: 'only-provider' }))
-      .toThrow(/provider and model must be supplied together/)
-    expect(() => resolveSessionTitleLlmConfig({ ...CONFIG, model: 'only-model' }))
-      .toThrow(/provider and model must be supplied together/)
-    expect(() => resolveSessionTitleLlmConfig({ ...CONFIG, provider: '', model: 'model' }))
-      .toThrow(/overrides must be non-empty strings/)
-    expect(() => resolveSessionTitleLlmConfig({ ...CONFIG, provider: 'provider', model: '' }))
-      .toThrow(/overrides must be non-empty strings/)
-    expect(() => resolveSessionTitleLlmConfig({ ...CONFIG, provider: 1, model: 'model' } as never))
-      .toThrow(/overrides must be non-empty strings/)
-    expect(() => resolveSessionTitleLlmConfig({ ...CONFIG, provider: 'provider', model: 1 } as never))
-      .toThrow(/overrides must be non-empty strings/)
+    expect(() => resolveSessionTitleLlmConfig({ ...CONFIG, provider: 'route', model: 'model' } as SessionTitleLlmConfig))
+      .toThrow(/config\.model.*auxiliary-model-session-title/)
+    expect(() => resolveSessionTitleLlmConfig({ ...CONFIG, model: 'model' } as SessionTitleLlmConfig))
+      .toThrow(/config\.model.*auxiliary-model-session-title/)
     expect(() => resolveSessionTitleLlmConfig({ ...CONFIG, timeoutMs: MAX_TIMER_DELAY_MS + 1 }))
       .toThrow(/timeoutMs must not exceed/)
     expect(() => resolveSessionTitleLlmConfig(CONFIG)).not.toThrow()
@@ -418,16 +436,16 @@ describe('executeSessionTitleLlm', () => {
   it('rejects an absent route, empty attribution, and pre-aborted caller before model dispatch', async () => {
     const { ctx, adapter } = await withScript(SCRIPT)
     const config = resolveSessionTitleLlmConfig(CONFIG)
-    const unrouted = requestWithoutRoute(ctx)
-    await expect(executeSessionTitleLlm(ctx, config, unrouted, TITLE_PROVIDER, prepared(unrouted)))
-      .rejects.toThrow(/no logged request route/)
-    const empty = request(ctx)
-    await expect(executeSessionTitleLlm(ctx, config, empty, TITLE_PROVIDER, prepared(empty, { messageSeqs: [] })))
+    const unrouted = await requestWithoutRoute(ctx)
+    await expect(executeSessionTitleLlm(ctx, config, unrouted, TITLE_PROVIDER, prepared(ctx, unrouted)))
+      .rejects.toMatchObject({ code: 'AUXILIARY_MODEL_UNAVAILABLE' })
+    const empty = await request(ctx)
+    await expect(executeSessionTitleLlm(ctx, config, empty, TITLE_PROVIDER, prepared(ctx, empty, { messageSeqs: [] })))
       .rejects.toThrow(/at least one source message/)
     const controller = new AbortController()
     controller.abort(new Error('caller stopped'))
-    const aborted = request(ctx, controller.signal)
-    await expect(executeSessionTitleLlm(ctx, config, aborted, TITLE_PROVIDER, prepared(aborted)))
+    const aborted = await request(ctx, controller.signal)
+    await expect(executeSessionTitleLlm(ctx, config, aborted, TITLE_PROVIDER, prepared(ctx, aborted)))
       .rejects.toThrow('caller stopped')
     expect(adapter.requests).toEqual([])
   })
@@ -437,13 +455,13 @@ describe('executeSessionTitleLlm', () => {
     [{ kind: 'aborted', failure: { message: 'provider aborted', code: 'ABORTED' } }, 'provider aborted', 'ABORTED'],
   ] satisfies Array<[FinishReason, string, string]>)('preserves %s terminal failure details', async (reason, message, code) => {
     const { ctx } = await withScript([{ type: 'finish', reason }])
-    const providerRequest = request(ctx)
+    const providerRequest = await request(ctx)
     await expect(executeSessionTitleLlm(
       ctx,
       resolveSessionTitleLlmConfig(CONFIG),
       providerRequest,
       TITLE_PROVIDER,
-      prepared(providerRequest),
+      prepared(ctx, providerRequest),
     )).rejects.toMatchObject({ message, code })
     expect(providerRequest.session.snapshotEvents().some(event => event.type === 'session/title-llm-request')).toBe(true)
   })
@@ -454,14 +472,14 @@ describe('executeSessionTitleLlm', () => {
       { type: 'text-delta', index: 0, text: 'partial title' },
       { type: 'finish', reason: { kind: 'max-tokens' } },
     ])
-    const providerRequest = request(ctx)
+    const providerRequest = await request(ctx)
 
     const result = await executeSessionTitleLlm(
       ctx,
       resolveSessionTitleLlmConfig(CONFIG),
       providerRequest,
       TITLE_PROVIDER,
-      prepared(providerRequest),
+      prepared(ctx, providerRequest),
     )
 
     expect(result.finish).toEqual({ kind: 'max-tokens' })
@@ -476,14 +494,14 @@ describe('executeSessionTitleLlm', () => {
       { type: 'tool-call-delta', index: 1, id: brandString<ToolCallId>('title-tool'), name: 'unexpected', argumentsDelta: '{}' },
       { type: 'finish', reason: { kind: 'tool-calls' } },
     ])
-    const providerRequest = request(ctx)
+    const providerRequest = await request(ctx)
 
     const result = await executeSessionTitleLlm(
       ctx,
       resolveSessionTitleLlmConfig(CONFIG),
       providerRequest,
       TITLE_PROVIDER,
-      prepared(providerRequest),
+      prepared(ctx, providerRequest),
     )
 
     expect(result.finish).toEqual({ kind: 'tool-calls' })
@@ -499,15 +517,16 @@ describe('executeSessionTitleLlm', () => {
       const ctx = new Context()
       onTestFinished(() => ctx.fiber.dispose())
       await ctx.plugin(SessionStore)
+      await ctx.plugin(MemorySessionDataService)
       await ctx.plugin(LlmRuntime)
       ctx.llm.registerAdapter(['current-route'], new CooperativeAdapter())
-      const providerRequest = request(ctx)
+      const providerRequest = await request(ctx)
       const pending = executeSessionTitleLlm(
         ctx,
         resolveSessionTitleLlmConfig({ ...CONFIG, timeoutMs: 10 }),
         providerRequest,
         TITLE_PROVIDER,
-        prepared(providerRequest),
+        prepared(ctx, providerRequest),
       )
       const rejected = expect(pending).rejects.toMatchObject({
         code: SESSION_TITLE_TIMEOUT_CODE,
@@ -526,15 +545,16 @@ describe('executeSessionTitleLlm', () => {
       const ctx = new Context()
       onTestFinished(() => ctx.fiber.dispose())
       await ctx.plugin(SessionStore)
+      await ctx.plugin(MemorySessionDataService)
       await ctx.plugin(LlmRuntime)
       ctx.llm.registerAdapter(['current-route'], new DelayedSuccessAdapter(20))
-      const providerRequest = request(ctx)
+      const providerRequest = await request(ctx)
       const pending = executeSessionTitleLlm(
         ctx,
         resolveSessionTitleLlmConfig({ ...CONFIG, timeoutMs: 10 }),
         providerRequest,
         TITLE_PROVIDER,
-        prepared(providerRequest),
+        prepared(ctx, providerRequest),
       )
       const rejected = expect(pending).rejects.toMatchObject({
         code: SESSION_TITLE_TIMEOUT_CODE,
@@ -551,16 +571,17 @@ describe('executeSessionTitleLlm', () => {
     const ctx = new Context()
     onTestFinished(() => ctx.fiber.dispose())
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(LlmRuntime)
     ctx.llm.registerAdapter(['current-route'], new CooperativeAdapter())
     const controller = new AbortController()
-    const providerRequest = request(ctx, controller.signal)
+    const providerRequest = await request(ctx, controller.signal)
     const pending = executeSessionTitleLlm(
       ctx,
       resolveSessionTitleLlmConfig(CONFIG),
       providerRequest,
       TITLE_PROVIDER,
-      prepared(providerRequest),
+      prepared(ctx, providerRequest),
     )
     const rejected = expect(pending).rejects.toThrow('caller stopped')
     controller.abort(new Error('caller stopped'))

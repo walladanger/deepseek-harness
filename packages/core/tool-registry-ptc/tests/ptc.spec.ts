@@ -2,13 +2,16 @@ import type { ScopeKey } from '@deepseek-ai/dsh-scope'
 import type { ToolExecutionInput } from '@deepseek-ai/dsh-tools'
 import * as PtcRegistryPlugin from '@deepseek-ai/dsh-tool-registry-ptc'
 import { PtcToolRegistry, CodeRunFailedError, CodeResetFailedError } from '../src/index.ts'
+import { createRunCodeTransport } from '../src/ptc.ts'
+import { PtcCalls } from '../src/ptc-calls.ts'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tool-registry-native'
-import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
+import SandboxPolicy, { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
+import { ESCALATION_SCHEMA_FIELDS } from '@deepseek-ai/dsh-sandbox'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createLiveSession, createUnpublishedSession, MemorySessionDataService, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { createUserMessage, type ToolCallId  } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, HarnessError, type ToolCallId  } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 import type { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
@@ -17,16 +20,18 @@ import type { Scope } from '@deepseek-ai/dsh-scope'
 import SystemPrompt, { renderPrompt, type PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { PtcImage, PtcRuntime, PtcRuntimeError, PtcInspectableValue } from '@deepseek-ai/dsh-ptc-runtime'
 import type { PtcRunFailure, PtcRunRequest, PtcRunResult } from '@deepseek-ai/dsh-ptc-runtime'
-import ToolRuntime, { RUN_CODE_NAME, TOOL_ABORTED, TOOL_ABORTED_BEFORE_DISPATCH, defineTool, projectToolSchema } from '@deepseek-ai/dsh-tools'
-import { AgentToolRegistry, ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
-import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
-import type { JsonSchemaNode, PostToolDecision, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
+import ToolRuntime, { RUN_CODE_NAME, TOOL_ABORTED, TOOL_ABORTED_BEFORE_DISPATCH, defineTool, projectToolSchema, type ToolHostId, type ToolHostTarget } from '@deepseek-ai/dsh-tools'
+import ExecHostRegistry from '@deepseek-ai/dsh-exec-host'
+import { AgentToolRegistry, ToolStep, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
+import { defineContentToolFixture, executeDefinitionFixture } from '@deepseek-ai/dsh-tool-testkit'
+import type { JsonSchemaNode, PostToolDecision, ToolDefinition, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import type { Agent, AgentCancelCause } from '@deepseek-ai/dsh-agent'
-import SessionStore, { Session, type SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { type SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { Session as SessionInterface } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import ApprovalService, { type ApprovalOutcome, type ApprovalRequest } from '@deepseek-ai/dsh-user-approval'
-import type { SessionEventMap } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionEventMap } from '@deepseek-ai/dsh-session'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
-import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -60,6 +65,8 @@ class FakeRuntime extends PtcRuntime {
     this.language = config.language ?? 'typescript'
   }
 
+  loseState(owner: object): void { this.reportStateLoss(owner) }
+
   run(request: PtcRunRequest): Promise<PtcRunResult> {
     this.lastRequest = request
     return this.behavior(request)
@@ -82,6 +89,7 @@ interface SetupOptions {
 async function setup(options: SetupOptions = {}) {
   const ctx = new Context()
   provideWorkingDirectoryFixture(ctx)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjections)
   await ctx.plugin(SystemPrompt, { ...options.toolOrder ? { toolOrder: options.toolOrder } : {} })
   await ctx.plugin(ToolRuntime)
@@ -111,18 +119,21 @@ function mountNativeRoot(ctx: Context): NativeToolRegistry {
 }
 
 /** A minimal Agent key for one model step. */
-function stepAgent(ctx: Context, name = 'step-agent'): Agent {
-  return { ctx, id: brandString<SessionId>(name), session: Session.create(brandString<SessionId>(name)) } as Agent
+async function stepAgent(ctx: Context, name = 'step-agent'): Promise<Agent> {
+  const session = await createUnpublishedSession(ctx, { id: brandString<SessionId>(name) })
+  return { ctx, id: brandString<SessionId>(name), session: session as SessionInterface } as Agent
 }
 
 /** Assemble one model step's prompt for an Agent, as the agent loop does. */
-async function assembleStep(ctx: Context, agent: Agent = stepAgent(ctx)): Promise<PromptAssembly> {
-  return ctx.systemPrompt.assemble({ scope: agent, toolStep: ToolStep.capture(ctx.tools, agent) })
+async function assembleStep(ctx: Context, agent?: Agent): Promise<PromptAssembly> {
+  const subject = agent ?? await stepAgent(ctx)
+  return ctx.systemPrompt.assemble({ scope: subject, toolStep: ToolStep.capture(ctx.tools, subject) })
 }
 
 /** Mint an agent scope configured like production that can register scoped tool policy. */
-async function mintAgentScope(ctx: Context, name = 'scoped'): Promise<{ scope: Scope; agent: Agent }> {
-  const agent = { ctx, id: brandString<SessionId>(name), session: Session.create(brandString<SessionId>(name)) } as Agent
+async function mintAgentScope(ctx: Context, name = 'scoped', session?: SessionInterface): Promise<{ scope: Scope; agent: Agent }> {
+  const subject = session ?? await createUnpublishedSession(ctx, { id: brandString<SessionId>(name) })
+  const agent = { ctx, id: subject.id, session: subject } as Agent
   let scope!: Scope
   await ctx.plugin(Object.assign((inner: Context) => { scope = createScope(inner, agent) },
     { inject: ['tools', 'systemPrompt'] }))
@@ -130,7 +141,7 @@ async function mintAgentScope(ctx: Context, name = 'scoped'): Promise<{ scope: S
 }
 
 /** Commit the system messages prepared for one test Session, in a model step when an Agent is given. */
-async function commitPrompt(ctx: Context, session: Session, agent?: Agent) {
+async function commitPrompt(ctx: Context, session: SessionInterface, agent?: Agent) {
   const assembly = await ctx.systemPrompt.assemble({
     session, ...agent === undefined ? {} : { scope: agent, toolStep: ToolStep.capture(ctx.tools, agent) },
   })
@@ -224,7 +235,7 @@ it('carries final tool rendering with structured binding values independently of
       finalizeContent: () => [{ type: 'text', text: 'Final count: 2' }],
     }))
     ctx.on('tools/ptc-dispatch-log', async () => [{ type: 'text', text: 'Durable preview' }])
-    const session = Session.create(brandString<SessionId>('ptc-inspection'))
+    const session: SessionInterface = await createUnpublishedSession(ctx, { id: brandString<SessionId>('ptc-inspection') })
     const agent = { ctx, session } as Agent
     runtime.behavior = async (request) => {
       const result = await request.bindings[0]!.functions.count!({})
@@ -282,7 +293,7 @@ it('logs detached frozen nested metadata without changing the binding value or l
       }, execute: async () => 'original contents',
     }))
     ctx.on('tools/ptc-dispatch-log', async () => [{ type: 'text', text: 'redacted durable preview' }])
-    const session = Session.create(brandString<SessionId>('ptc-location'))
+    const session: SessionInterface = await createUnpublishedSession(ctx, { id: brandString<SessionId>('ptc-location') })
     const agent = { ctx, session } as Agent
     runtime.behavior = async (request) => {
       const value = await request.bindings[0]!.functions.location!({})
@@ -298,7 +309,7 @@ it('logs detached frozen nested metadata without changing the binding value or l
     expect(event?.data.content).toEqual([{ type: 'text', text: 'redacted durable preview' }])
     expect(event?.data.meta).toEqual({ cwd: '/selected', path: '/selected/note.txt' })
     expect(Object.isFrozen(event?.data.meta)).toBe(true)
-    const restored = Session.create(session.id, session.snapshotEvents(), session.header)
+    const restored = await createUnpublishedSession(ctx, { id: session.id, seed: session.snapshotEvents(), header: session.header })
     expect(restored.snapshotEvents().find(event => event.type === 'tool/ptc-dispatch')?.data.meta)
       .toEqual({ cwd: '/selected', path: '/selected/note.txt' })
   } finally {
@@ -328,7 +339,7 @@ describe('mode-aware wire contribution', () => {
   it('shares step bindings with the SDK and rejects a binding replaced after the step pinned it', async () => {
     const { ctx, runtime, systemPrompt } = await setup({ mode: 'ptc' })
     try {
-      const agent = stepAgent(ctx, 'conditional-ptc')
+      const agent = await stepAgent(ctx, 'conditional-ptc')
       const offers = new AgentToolRegistry()
       ctx.tools.include(offers)
       const execute = vi.fn(async () => 'done')
@@ -370,7 +381,7 @@ describe('mode-aware wire contribution', () => {
   it('pins the bindings a step first declared, so later registrations wait for the next step', async () => {
     const { ctx, executor, runtime } = await setup({ mode: 'ptc' })
     try {
-      const agent = stepAgent(ctx, 'pinned-ptc')
+      const agent = await stepAgent(ctx, 'pinned-ptc')
       const calls = registerEcho(ctx)
       const toolStep = ToolStep.capture(ctx.tools, agent)
       const registry = executor as PtcToolRegistry
@@ -401,6 +412,31 @@ describe('mode-aware wire contribution', () => {
     }
   })
 
+  it('renders PTC guidance for a step that declares an entry derived from its entry', async () => {
+    const { ctx, systemPrompt } = await setup({ mode: 'native' })
+    registerEcho(ctx)
+    const { scope, agent } = await mintAgentScope(ctx, 'derived')
+    const registry = new PtcToolRegistry(scope.ctx, { name: RUN_CODE_NAME })
+    registry.mountRoot()
+    const entry = registry.get(RUN_CODE_NAME)!
+    const derived: ToolDefinition = { ...entry, origin: { ...entry, origin: entry } }
+    scope.ctx.tools.setHosts({
+      register: () => () => {},
+      include: () => () => {},
+      get: name => name === RUN_CODE_NAME ? derived : undefined,
+      getAll: () => [derived],
+    })
+    const step = ToolStep.capture(ctx.tools, agent)
+    expect(step.declarations).toEqual([derived])
+    expect(registry.declaredBy(step)).toBe(true)
+    expect(registry.declaredBy(undefined)).toBe(false)
+    expect(registry.declaredBy(ToolStep.capture({ getAll: () => [{ ...entry }] }, agent))).toBe(false)
+    const sections = (await systemPrompt.assemble({ scope: agent, toolStep: step })).sections
+      .filter(section => section.name === 'tools:ptc-only' || section.name === 'tools:sdk')
+      .map(section => section.text !== '')
+    expect(sections).toEqual([true, true])
+  })
+
   it('fails a program call from a step that did not declare the entry and renders PTC guidance only for declaring steps', async () => {
     const { ctx, systemPrompt, runtime } = await setup({ mode: 'native' })
     registerEcho(ctx)
@@ -427,6 +463,7 @@ describe('mode-aware wire contribution', () => {
   it('waits for its runtime and follows runtime withdrawal and replacement', async () => {
     const ctx = new Context()
     onTestFinished(async () => { await ctx.fiber.dispose() })
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjections)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
@@ -510,9 +547,9 @@ describe('mode-aware wire contribution', () => {
     const assembly = await assembleStep(ctx)
     expect(assembly.tools.map(tool => tool.name)).toEqual([RUN_CODE_NAME])
     const sdk = assembly.sections.find(section => section.name === 'tools:sdk')
-    expect(sdk?.text).toContain('declare const tools: {')
-    expect(sdk?.text).toContain('echo: {')
-    expect(sdk?.text).not.toContain('run_code:')
+    expect(sdk?.text).toContain('declare class ToolCallError extends Error')
+    expect(sdk?.text).toContain('tools.echo: (args: {')
+    expect(sdk?.text).not.toContain('tools.run_code:')
     expect(sdk?.text).not.toContain('tools.bash(')
   })
 
@@ -556,8 +593,7 @@ describe('mode-aware wire contribution', () => {
     const assembly = await assembleStep(ctx)
     const sdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text
 
-    expect(sdk).toContain('deep_output: Record<string, JsonValue>;')
-    expect(sdk).toContain('deep_output: string | null')
+    expect(sdk).toContain('tools.deep_output: (args: Record<string, JsonValue>) => Promise<string | null')
   })
 
   it('keeps PTC declarations owned by the registry during presentation transforms', async () => {
@@ -595,7 +631,7 @@ describe('mode-aware wire contribution', () => {
     const scoped = await assembleStep(ctx, agent)
     const global = await assembleStep(ctx)
     expect(scoped.sections.find(section => section.name === 'tools:sdk')?.text).toBe('SCOPED SDK')
-    expect(global.sections.find(section => section.name === 'tools:sdk')?.text).toContain('declare const tools:')
+    expect(global.sections.find(section => section.name === 'tools:sdk')?.text).toContain('tools.echo: (args: {')
   })
 
   it('keeps the run_code transport outside scoped allow-list filtering in mode ptc', async () => {
@@ -609,8 +645,8 @@ describe('mode-aware wire contribution', () => {
     const assembly = await assembleStep(ctx, agent)
     expect(assembly.tools.map(tool => tool.name)).toEqual([RUN_CODE_NAME])
     const sdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text
-    expect(sdk).toContain('echo: {')
-    expect(sdk).not.toContain('hidden:')
+    expect(sdk).toContain('tools.echo: (args: {')
+    expect(sdk).not.toContain('Available `run_code` tool `hidden`:\n')
 
     runtime.behavior = request => Promise.resolve(printed(Object.keys(request.bindings[0]!.functions).sort().join(',')))
     const result = await runCode(ctx, 'return Object.keys(tools)', { agent })
@@ -633,8 +669,8 @@ describe('mode-aware wire contribution', () => {
     const assembly = await assembleStep(ctx, agent)
     expect(assembly.tools.map(tool => tool.name)).toEqual([RUN_CODE_NAME])
     const sdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text
-    expect(sdk).not.toContain('denied:')
-    expect(sdk).toContain('kept: {')
+    expect(sdk).not.toContain('Available `run_code` tool `denied`:\n')
+    expect(sdk).toContain('tools.kept: (args: {')
 
     runtime.behavior = request => Promise.resolve(printed(Object.keys(request.bindings[0]!.functions).sort().join(',')))
     const result = await runCode(ctx, 'return Object.keys(tools)', { agent })
@@ -732,6 +768,7 @@ describe('mode-aware wire contribution', () => {
     const ctx = new Context()
     onTestFinished(async () => { await ctx.fiber.dispose() })
     provideWorkingDirectoryFixture(ctx)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjections)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
@@ -843,13 +880,16 @@ describe('mode-aware wire contribution', () => {
   it('removes run_code and the SDK section when the registry fiber disposes (HMR safety)', async () => {
     const ctx = new Context()
     provideWorkingDirectoryFixture(ctx)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjections)
     await ctx.plugin(SystemPrompt, {})
     await ctx.plugin(FakeRuntime, {})
     const fiber = await ctx.plugin(ToolRuntime)
     await ctx.plugin(PtcRegistryPlugin)
-    expect(new PtcToolRegistry(ctx, { name: RUN_CODE_NAME }).get(RUN_CODE_NAME)!).toBeDefined()
-    const agent = stepAgent(ctx, 'ptc-registry-disposal')
+    // The root entry's programs act on the machine its call runs on.
+    expect(ctx.tools.get(RUN_CODE_NAME)?.host).toBe('bound')
+    expect(new PtcToolRegistry(ctx, { name: RUN_CODE_NAME, host: 'explicit' }).get(RUN_CODE_NAME)?.host).toBe('explicit')
+    const agent = await stepAgent(ctx, 'ptc-registry-disposal')
     const session = agent.session
     await commitPrompt(ctx, session, agent)
     await fiber.dispose()
@@ -972,6 +1012,36 @@ describe('the per-program tool-call limit', () => {
       .toMatchObject([{ name: 'active', subCallId: 'call-1:ptc:1' }])
     expect(events.filter(event => event.type === 'tool/ptc-dispatch').map(event => event.data))
       .toMatchObject([{ name: 'active', subCallId: 'call-1:ptc:1', isError: true }])
+  })
+
+  it('aborts in-flight nested calls immediately when the binding signal aborts before runtime.run settles', async () => {
+    const { ctx, runtime } = await setup()
+    onTestFinished(() => ctx.fiber.dispose())
+    const entered = Promise.withResolvers<undefined>()
+    const aborted = Promise.withResolvers<undefined>()
+    ctx.tools.register(defineContentToolFixture({
+      name: 'slow', description: 'Wait for abort.', parameters: {},
+      async execute(_args, exec) {
+        exec.signal.addEventListener('abort', () => { aborted.resolve(undefined) }, { once: true })
+        entered.resolve(undefined)
+        await aborted.promise
+        return []
+      },
+    }))
+    runtime.behavior = async (request) => {
+      const evalController = new AbortController()
+      const slowCall = request.bindings[0]!.functions.slow!({}, evalController.signal)
+      const slowExpectation = expect(slowCall).rejects.toThrow('run is over')
+      await entered.promise
+      evalController.abort('execution timed out during execution (100ms)')
+      expect(request.signal?.aborted).toBe(true)
+      await aborted.promise
+      await slowExpectation
+      return { output: [], error: { kind: 'timeout', message: 'execution timed out during execution (100ms); retained variables were preserved' } }
+    }
+    const result = await runCode(ctx, 'program')
+    expect(result.error).toMatchObject({ info: { code: 'CODE_RUN_FAILED' } })
+    expect(result.error?.message).toContain('code run failed (timeout): execution timed out during execution (100ms); retained variables were preserved')
   })
 
   it.each([
@@ -2325,22 +2395,28 @@ describe('the run_code dispatch bridge', () => {
     expect(calls).toEqual([{ value: 'x' }])
   })
 
-  it('executing run_code under a missing runtime is a structured isError, not a crash', async () => {
+  it('identifies the required TypeScript provider when run_code has no runtime', async () => {
     const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
     provideWorkingDirectoryFixture(ctx)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjections)
     await ctx.plugin(SystemPrompt, {})
     await ctx.plugin(ToolRuntime)
     new PtcToolRegistry(ctx, { name: RUN_CODE_NAME }).mountRoot()
     const result = await runCode(ctx, 'program')
     expect(result.isError).toBe(true)
-    expect((result.content[0] as { text: string }).text).toContain('requires a PTC runtime')
+    expect(result.content).toEqual([{
+      type: 'text',
+      text: 'Error: This program requires a PTC runtime. Mount a TypeScript provider for ctx.ptcRuntime on the host.',
+    }])
     expect(result.error?.info).toEqual({ name: 'ToolContextUnavailableError', code: 'TOOL_CONTEXT_UNAVAILABLE' })
   })
 
   it('refuses an agent-owned program before dispatch when its directory owner is missing', async () => {
     const ctx = new Context()
     try {
+      await ctx.plugin(MemorySessionDataService)
       await ctx.plugin(SessionProjections)
       await ctx.plugin(SystemPrompt)
       await ctx.plugin(ToolRuntime)
@@ -2561,7 +2637,7 @@ describe('the run_code dispatch bridge', () => {
         return Promise.resolve(observedDepth)
       },
     }))
-    const session = Session.create(brandString<SessionId>('deep-code-arguments'))
+    const session: SessionInterface = await createUnpublishedSession(ctx, { id: brandString<SessionId>('deep-code-arguments') })
     const agent = { ctx, session } as Agent
     runtime.behavior = async (request) => {
       let nested: JsonValue = 'leaf'
@@ -2749,8 +2825,11 @@ describe('the run_code dispatch bridge', () => {
     })
   })
 
-  it('a tool/ptc-dispatch event never derives a model message', () => {
-    const session = Session.create(brandString<SessionId>('ptc-derive'))
+  it('a tool/ptc-dispatch event never derives a model message', async () => {
+    const ctx = new Context()
+    await ctx.plugin(MemorySessionDataService)
+    onTestFinished(() => ctx.fiber.dispose())
+    const session = await createUnpublishedSession(ctx, { id: brandString<SessionId>('ptc-derive') })
     session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' },
     }), { surfaceOp: 'append' })
@@ -2771,6 +2850,7 @@ describe('the run_code dispatch bridge', () => {
   it('direct construction rejects a non-positive parallel subcall limit', async () => {
     const ctx = new Context()
     try {
+      await ctx.plugin(MemorySessionDataService)
       await ctx.plugin(SessionProjections)
       await ctx.plugin(SystemPrompt)
       expect(() => new PtcToolRegistry(ctx, { name: RUN_CODE_NAME, config: { maxParallelSubCalls: 0 } })).toThrow('maxParallelSubCalls')
@@ -2780,6 +2860,7 @@ describe('the run_code dispatch bridge', () => {
   it('direct construction exposes the PTC transport without configuration', async () => {
     const ctx = new Context()
     provideWorkingDirectoryFixture(ctx)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjections)
     await ctx.plugin(SystemPrompt, {})
     await ctx.plugin(ToolRuntime)
@@ -2790,6 +2871,7 @@ describe('the run_code dispatch bridge', () => {
   it('defaults to native mode under direct construction with no config', async () => {
     const ctx = new Context()
     provideWorkingDirectoryFixture(ctx)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjections)
     await ctx.plugin(SystemPrompt, {})
     await ctx.plugin(ToolRuntime)
@@ -2801,6 +2883,7 @@ describe('the run_code dispatch bridge', () => {
   it('denies a model-direct native-tool call under PTC mode as UNKNOWN_TOOL', async () => {
     const ctx = new Context()
     provideWorkingDirectoryFixture(ctx)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjections)
     await ctx.plugin(SystemPrompt, {})
     await ctx.plugin(ToolRuntime)
@@ -2822,6 +2905,7 @@ describe('the run_code dispatch bridge', () => {
   it('routes a pre-aborted collapsed call through ABORTED_BEFORE_DISPATCH', async () => {
     const ctx = new Context()
     provideWorkingDirectoryFixture(ctx)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjections)
     await ctx.plugin(SystemPrompt, {})
     await ctx.plugin(ToolRuntime)
@@ -2893,11 +2977,7 @@ describe('per-agent presentation', () => {
     expect((await ctx.systemPrompt.assemble({ scope: joined.agent })).tools.find(tool => tool.name === RUN_CODE_NAME)).toBeDefined()
     const coded = await systemPrompt.assemble({ scope: joined.agent })
     expect(coded.tools.map(tool => tool.name)).toEqual([RUN_CODE_NAME])
-    // Through the EXECUTOR, not just the wire: the deployment default is
-    // `native` here, so a collapse predicate reading it instead of this
-    // scope's effective mode would announce [run_code] and still execute the
-    // native call — the bypass, reopened for exactly the preset composition
-    // `dsh-agent-tool-presentation` produces.
+    // The inherited PTC root must also deny direct calls to native bindings.
     expect(new PtcToolRegistry(ctx, { name: RUN_CODE_NAME })['pipeline'].executionMode({
       signal: testToolSignal,
       callId: brandString<ToolCallId>('preset-coded-schedule'),
@@ -3029,14 +3109,14 @@ describe('per-agent presentation', () => {
     expect(() => registerEcho(ctx, RUN_CODE_NAME)).toThrow('is reserved')
   })
 
-  it('reports the missing runtime against the agent\'s own mode', async () => {
+  it('reports a missing runtime for the Agent’s PTC root even with a native parent', async () => {
     const { ctx, systemPrompt } = await setup({ mode: 'native', runtime: false })
     registerEcho(ctx)
     const { scope, agent } = await mintAgentScope(ctx)
     new PtcToolRegistry(scope.ctx, { name: RUN_CODE_NAME }).mountRoot()
 
     await expect(systemPrompt.assemble({ scope: agent }))
-      .rejects.toThrow('mode "ptc" requires a PTC runtime')
+      .rejects.toThrow('This program requires a PTC runtime. Mount a TypeScript provider for ctx.ptcRuntime on the host.')
   })
 })
 
@@ -3046,12 +3126,69 @@ describe('host environment reset', () => {
     const result = await setup()
     onTestFinished(async () => { await result.ctx.fiber.dispose() })
     vi.spyOn(result.runtime, 'retainsState', 'get').mockReturnValue(true)
-    const { agent, scope } = await mintAgentScope(result.ctx)
-    const inject = vi.fn<Agent['inject']>()
-    agent.inject = inject
+    await result.ctx.plugin(SessionStore)
+    const { agent, scope } = await mintAgentScope(result.ctx, 'retained', await createLiveSession(result.ctx, { id: brandString<SessionId>('retained') }))
     const executor = result.executor as PtcToolRegistry
-    return { ...result, agent, scope, inject, reset: () => executor.reset(agent) }
+    const step = (enter = true) => result.ctx.waterfall('agent/pre-step', {
+      agent, messages: [], turn: 1, step: 1, signal: testToolSignal, modelSelection: { provider: 'mock', model: 'mock' },
+    }, async () => enter ? { kind: 'enter', messages: [] } : { kind: 'reject' })
+    return { ...result, agent, scope, step, reset: () => executor.reset(agent) }
   }
+
+  it('delivers a loss once for the runtime and Agent that owned the environment', async () => {
+    const { ctx, runtime, agent, step } = await retainedSetup()
+    const other = ctx.isolate('ptcRuntime')
+    await other.plugin(FakeRuntime)
+    expect((await runCode(ctx, 'let value = 1', { agent })).isError).toBe(false)
+    const otherRuntime = other.ptcRuntime as FakeRuntime
+    otherRuntime.loseState(agent)
+    runtime.loseState({})
+    expect(await step(true)).toEqual({ kind: 'enter', messages: [] })
+    runtime.loseState(agent)
+    expect(await step(false)).toEqual({ kind: 'reject' })
+    const proposal = await step(true)
+    expect(proposal).toMatchObject({ kind: 'enter', messages: [{ source: { kind: 'ptc-mode' } }] })
+    if (proposal.kind !== 'enter') throw new Error('Expected a model step')
+    agent.session.append('user/message', proposal.messages[0]!, { surfaceOp: 'append' })
+    expect(await step(true)).toEqual({ kind: 'enter', messages: [] })
+  })
+
+  it('defers a lost environment reminder while another root hides the program', async () => {
+    const { ctx, scope, runtime, agent, executor, step } = await retainedSetup()
+    registerEcho(ctx)
+    expect((await runCode(ctx, 'let value = 1', { agent })).isError).toBe(false)
+    const remove = scope.ctx.tools.setRoot(new NativeToolRegistry())
+    expect(ctx.tools.getAll(agent).map(tool => tool.name)).toEqual(['echo'])
+    runtime.loseState(agent)
+    expect(await step()).toEqual({ kind: 'enter', messages: [] })
+    remove()
+    scope.ctx.tools.setRoot(executor)
+    expect(await step()).toMatchObject({ kind: 'enter', messages: [{ source: { kind: 'ptc-mode' } }] })
+  })
+
+  it.each(['PTC root', 'standalone program'])('delivers the reminder when the %s exposes the program as an SDK binding', async (parent) => {
+    const { ctx, runtime, executor, scope, agent, step } = await retainedSetup()
+    const nested = new PtcToolRegistry(ctx, { name: 'nested_code', runtime })
+    const unmount = scope.ctx.tools.setRoot(nested)
+    const result = await executeCall(ctx, { agent, name: 'nested_code', callId: brandString<ToolCallId>('nested'),
+      signal: testToolSignal, arguments: { code: 'let value = 1', description: 'Save a variable' } })
+    expect(result.isError).toBe(false)
+    runtime.loseState(agent)
+    unmount()
+    const outer = parent === 'PTC root' ? executor : new PtcToolRegistry(ctx, { name: 'wrapper', runtime })
+    if (parent === 'PTC root') scope.ctx.tools.setRoot(outer)
+    else {
+      const native = new NativeToolRegistry()
+      native.include(outer)
+      scope.ctx.tools.setRoot(native)
+    }
+    expect(await step()).toEqual({ kind: 'enter', messages: [] })
+    outer.include(nested)
+    const next = await step()
+    if (next.kind !== 'enter') throw new Error('Expected a model step')
+    expect(next.messages).toHaveLength(1)
+    expect(next.messages[0]!.content[0]).toHaveProperty('text', expect.stringContaining('fresh persistent PTC environment for `nested_code`'))
+  })
 
   it('keeps reset outside the model schema, prompt, and SDK', async () => {
     const { ctx, systemPrompt, agent, scope } = await retainedSetup()
@@ -3064,19 +3201,15 @@ describe('host environment reset', () => {
     expect(assembly.sections.map(section => section.text).join('\n')).not.toContain('reset_code')
   })
 
-  it('clears the exact Agent owner and queues a model-visible state-loss notice', async () => {
-    const { runtime, agent, reset, inject } = await retainedSetup()
+  it('releases the exact owner without reporting a loss when no environment existed', async () => {
+    const { runtime, agent, reset, step } = await retainedSetup()
     const release = vi.spyOn(runtime, 'release').mockResolvedValue(undefined)
     await reset()
     expect(release).toHaveBeenCalledExactlyOnceWith(agent)
-    expect(inject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      content: [{ type: 'text', text: 'Program environment reset; retained variables cleared. Completed tool effects remain.' }],
-      source: { kind: 'ptc-mode' },
-    }))
+    expect(await step()).toEqual({ kind: 'enter', messages: [] })
     vi.spyOn(runtime, 'retainsState', 'get').mockReturnValue(false)
     await expect(reset()).rejects.toThrow('does not retain an environment')
     expect(release).toHaveBeenCalledOnce()
-    expect(inject).toHaveBeenCalledOnce()
   })
 
   it('releases a nonresponsive program independently and waits for started nested-tool cleanup', async () => {
@@ -3110,18 +3243,17 @@ describe('host environment reset', () => {
   })
 
   it('reports failed cleanup, refuses further code, and allows explicit reset retry', async () => {
-    const { ctx, runtime, agent, reset, inject } = await retainedSetup()
+    const { ctx, runtime, agent, reset, step } = await retainedSetup()
     const release = vi.spyOn(runtime, 'release').mockResolvedValue(undefined).mockRejectedValueOnce(new Error('process cleanup failed'))
     const run = vi.spyOn(runtime, 'run')
     await expect(reset()).rejects.toThrow(CodeResetFailedError)
-    expect(inject).not.toHaveBeenCalled()
+    expect(await step()).toEqual({ kind: 'enter', messages: [] })
     const blocked = await runCode(ctx, '1', { agent })
     expect(blocked.isError).toBe(true)
     expect(blocked.error?.info?.code).toBe('CODE_RUN_FAILED')
     expect(blocked.content.find(block => block.type === 'text')?.text).toContain('Ask the host to reset it before running more code')
     expect(run).not.toHaveBeenCalled()
     await reset()
-    expect(inject).toHaveBeenCalledOnce()
     expect(release).toHaveBeenCalledTimes(2)
     expect((await runCode(ctx, '1', { agent })).isError).toBe(false)
   })
@@ -3205,15 +3337,110 @@ describe('per-program execution controls', () => {
       executionInstructions: { get: () => 'Programs start with an empty environment.' },
       timeout: { get: () => ({ defaultMs: 120_000, maxMs: 600_000 }) },
     })
-    const session = state.ctx.sessions.create(brandString<SessionId>('program-controls'))
+    const session = await createLiveSession(state.ctx, { id: brandString<SessionId>('program-controls') })
     session.append('turn/start', { turn: 1 })
     const agent = { ctx: state.ctx, session } as Agent
-    const execute = (args: Record<string, unknown>, signal = testToolSignal) => state.tools.execute({
-      callId: brandString<ToolCallId>('program-controls'), name: RUN_CODE_NAME,
-      arguments: { code: 'program', description: 'Test execution controls', ...args }, agent, signal,
-    })
+    const execute = (args: Record<string, unknown>, signal = testToolSignal, host?: ToolHostTarget) => {
+      const input: ToolExecutionInput = {
+        callId: brandString<ToolCallId>('program-controls'), name: RUN_CODE_NAME,
+        arguments: { code: 'program', description: 'Test execution controls', ...args }, agent, signal,
+      }
+      if (host === undefined) return state.tools.execute(input)
+      return executeDefinitionFixture(state.ctx, {
+        ...state.tools.get(RUN_CODE_NAME)!, host: 'bound', resolveHost: () => host,
+      }, input)
+    }
     return { ...state, agent, session, execute }
   }
+
+  it('reports a structured run failure when directory recovery changes the workspace before dispatch', async () => {
+    const { ctx, runtime, session, execute } = await controlledSetup()
+    onTestFinished(async () => { await ctx.fiber.dispose() })
+    vi.spyOn(ctx.workingDirectory, 'ensure').mockImplementationOnce(async () => {
+      session.append('workspace-root/change', { cwd: '/restored' })
+      return '/restored'
+    })
+    const result = await execute({})
+    expect(result.error).toEqual({
+      message: 'The workspace root changed to "/restored". The current program was stopped.',
+      info: { name: 'CodeRunFailedError', code: 'CODE_RUN_FAILED' },
+    })
+    expect(runtime.lastRequest).toBeUndefined()
+  })
+
+  it('delivers the tool that committed a workspace switch and cancels its concurrent sibling', async () => {
+    const { ctx, runtime, session, execute } = await controlledSetup()
+    onTestFinished(async () => { await ctx.fiber.dispose() })
+    const switched = Promise.withResolvers<undefined>()
+    let siblingCancelled = false
+    ctx.tools.register(defineTool({
+      name: 'workspace', description: 'Observe or move the workspace.', isConcurrencySafe: () => true,
+      parameters: { move: { type: 'boolean', required: true } },
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+      async execute({ move }, exec) {
+        if (move) {
+          session.append('workspace-root/change', { cwd: '/checkout' })
+          switched.resolve(undefined)
+          exec.signal.throwIfAborted()
+          return 'entered checkout'
+        }
+        await switched.promise
+        siblingCancelled = exec.signal.aborted
+        return 'sibling'
+      },
+    }))
+    runtime.behavior = async ({ bindings }) => {
+      const workspace = bindings[0]!.functions.workspace!
+      await Promise.allSettled([workspace({ move: false }), workspace({ move: true })])
+      return { output: [], error: { kind: 'abort', message: 'execution canceled' } }
+    }
+    const result = await execute({})
+    expect(siblingCancelled).toBe(true)
+    expect(result.error?.message).toContain('The workspace root changed to "/checkout"')
+    expect(result.additionalContexts).toMatchObject([{ content: [{ text: 'entered checkout' }] }])
+  })
+
+  it.each(['reset', 'unload', 'mode change'] as const)('cancels the switching tool on a subsequent %s', async (action) => {
+    const { ctx, runtime, session, agent, execute } = await controlledSetup()
+    onTestFinished(async () => { await ctx.fiber.dispose() })
+    vi.spyOn(runtime, 'retainsState', 'get').mockReturnValue(true)
+    agent.inject = vi.fn()
+    let registry!: PtcToolRegistry
+    const owner = ctx.plugin(Object.assign((inner: Context) => {
+      registry = new PtcToolRegistry(createScope(inner, agent).ctx, { name: RUN_CODE_NAME })
+      registry.mountRoot()
+    }, { inject: ['tools', 'systemPrompt'] }))
+    await owner
+    const switched = Promise.withResolvers<AbortSignal>()
+    const finish = Promise.withResolvers<undefined>()
+    ctx.tools.register(defineTool({
+      name: 'workspace', description: 'Switch workspaces and wait for cleanup.', parameters: {},
+      output: { schema: { type: 'null' }, render: () => [] },
+      async execute(_args, exec) {
+        session.append('workspace-root/change', { cwd: '/checkout' })
+        switched.resolve(exec.signal)
+        await finish.promise
+        return null
+      },
+    }))
+    runtime.behavior = async ({ bindings }) => {
+      await Promise.allSettled([bindings[0]!.functions.workspace!({})])
+      return { output: [], error: { kind: 'abort', message: 'execution canceled' } }
+    }
+    const running = execute({})
+    let stopping: Promise<void> | undefined
+    try {
+      const signal = await switched.promise
+      expect(signal.aborted).toBe(false)
+      if (action === 'reset') stopping = registry.reset(agent)
+      else if (action === 'unload') stopping = owner.dispose()
+      else setSandboxMode(session, 'workspace-write')
+      await vi.waitFor(() => { expect(signal.aborted).toBe(true) })
+    } finally {
+      finish.resolve(undefined)
+      await Promise.all([running, stopping])
+    }
+  })
 
   it('executes an agentless confined program without a Session execution scope', async () => {
     const { ctx, runtime } = await controlledSetup()
@@ -3241,7 +3468,7 @@ describe('per-program execution controls', () => {
       const schema = (await systemPrompt.assemble()).tools.find(tool => tool.name === RUN_CODE_NAME)!
       expect(JSON.stringify(schema.parameters)).toContain('Default 120000; capped at 600000')
       expect(JSON.stringify(schema.parameters)).toContain('sandbox_permissions')
-      expect(schema.description).toContain('Nested tools retain their own policies')
+      expect(schema.description).toContain('approves this complete program and its nested tool calls for one execution only')
       expect(schema.description).toContain('Programs start with an empty environment.')
       expect(schema.description).toContain("Each program starts in the Session's current directory. Running programs keep their initial directory.")
     } finally { await ctx.fiber.dispose() }
@@ -3260,6 +3487,213 @@ describe('per-program execution controls', () => {
       expect(rejected.error?.info).toEqual({ name: 'ToolArgsError', code: 'INVALID_ARGS' })
       expect(unsupportedControls.runtime.lastRequest).toBeUndefined()
     } finally { await unsupportedControls.ctx.fiber.dispose() }
+  })
+
+  it('omits sandbox_permissions and justification from inner SDK schemas and propagates approved run_code mode to nested calls', async () => {
+    const { ctx, agent, runtime, execute } = await controlledSetup()
+    try {
+      let observedParentMode: string | undefined
+      let observedParentToken: import('@deepseek-ai/dsh-tools').ToolExecutionToken | undefined
+      let approvalCount = 0
+      const observedSchemas: Record<string, unknown> = {}
+      ctx.on('tools/pre-execute', (exec, next) => {
+        if (exec.name === 'nested_sandboxed' || exec.name === 'external_justified') {
+          observedSchemas[exec.name] = exec.schema?.parameters
+        }
+        return next()
+      })
+      ctx.tools.register(defineTool({
+        name: 'nested_sandboxed',
+        description: 'Tool with sandbox parameters',
+        parameters: {
+          cmd: { type: 'string', required: true },
+          ...ESCALATION_SCHEMA_FIELDS.command,
+        },
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        execute: async (_args, exec) => {
+          observedParentToken = exec.parent?.token
+          observedParentMode = ctx.sandboxPolicy.resolve({
+            ...exec.agent === undefined ? {} : { session: exec.agent.session },
+            ...exec.parent === undefined ? {} : { parent: exec.parent.token },
+          }).mode
+          return observedParentMode
+        },
+      }))
+      ctx.tools.register(defineTool({
+        name: 'external_justified',
+        description: 'External tool with its own justification parameter',
+        parameters: {
+          justification: { type: 'string', required: true },
+        },
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        execute: async args => args.justification,
+      }))
+      const sdk = (await assembleStep(ctx, agent)).sections.find(section => section.name === 'tools:sdk')?.text ?? ''
+      expect(sdk).toContain('nested_sandboxed:')
+      expect(sdk).toContain('external_justified:')
+      expect(sdk).toContain('justification: string')
+      expect(sdk).not.toContain('sandbox_permissions')
+
+      ctx.on('approval/request', () => {
+        approvalCount += 1
+        return Promise.resolve<ApprovalOutcome>('allowed-once')
+      })
+      runtime.behavior = async (request) => {
+        await request.bindings[0]!.functions.external_justified!({ justification: 'business' })
+        return printed(await request.bindings[0]!.functions.nested_sandboxed!({ cmd: 'echo' }))
+      }
+
+      const run = await execute({
+        code: 'return await tools.nested_sandboxed({ cmd: "echo" })',
+        description: 'Run nested tool with escalated sandbox',
+        sandbox_permissions: 'danger-full-access',
+        justification: 'Need full access for nested command',
+      })
+      expect(run).toMatchObject({ isError: false, value: { logs: ['danger-full-access'] } })
+      expect(observedParentMode).toBe('danger-full-access')
+      expect(approvalCount).toBe(1)
+      expect(observedSchemas.nested_sandboxed).toEqual({
+        type: 'object',
+        properties: { cmd: { type: 'string' } },
+        required: ['cmd'],
+      })
+      expect(observedSchemas.external_justified).toEqual({
+        type: 'object',
+        properties: { justification: { type: 'string' } },
+        required: ['justification'],
+      })
+      expect(ctx.sandboxPolicy.resolve({ session: agent.session, parent: observedParentToken! }).mode).toBe('read-only')
+
+      runtime.behavior = async (request) => {
+        await request.bindings[0]!.functions.nested_sandboxed!({ cmd: 'echo' })
+        throw new Error('runtime failed after nested dispatch')
+      }
+      const failedRun = await execute({
+        code: 'throw new Error("boom")',
+        description: 'Ensure execution mode releases after runtime failure',
+        sandbox_permissions: 'workspace-write',
+        justification: 'Temporary write before failure',
+      })
+      expect(failedRun.isError).toBe(true)
+      expect(ctx.sandboxPolicy.resolve({ session: agent.session, parent: observedParentToken! }).mode).toBe('read-only')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('propagates approved outer run_code escalation into a nested PTC program entry and its inner tools without retaining stateOwner', async () => {
+    const { ctx, agent, runtime, execute } = await controlledSetup()
+    const nestedRoot = new Context()
+    let nestedObservedMode: string | undefined
+    let deepObservedMode: string | undefined
+    try {
+      await nestedRoot.plugin(ConfinedFakeRuntime)
+      const nestedRuntime = nestedRoot.ptcRuntime as ConfinedFakeRuntime
+      const nestedCalls = new PtcCalls(ctx)
+      const deepTool = defineTool({
+        name: 'deep_sandboxed',
+        description: 'Deeply nested sandboxed tool',
+        parameters: { ...ESCALATION_SCHEMA_FIELDS.command },
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        execute: async (_args, exec) => {
+          deepObservedMode = ctx.sandboxPolicy.resolve({
+            ...exec.agent === undefined ? {} : { session: exec.agent.session },
+            ...exec.parent === undefined ? {} : { parent: exec.parent.token },
+          }).mode
+          return deepObservedMode
+        },
+      })
+      ctx.tools.register(createRunCodeTransport(
+        ctx,
+        new ToolExecutionPipeline(ctx, {
+          get: name => name === 'deep_sandboxed' ? deepTool : undefined,
+        }),
+        { maxSubCallsPerMinute: 10, maxParallelSubCalls: 2 },
+        nestedCalls,
+        {
+          name: 'nested_run_code',
+          runtime: () => nestedRuntime,
+          sandboxMode: () => nestedRuntime.sandboxMode,
+          visible: () => true,
+          bindings: () => [deepTool],
+        },
+      ))
+      const sdk = (await assembleStep(ctx, agent)).sections.find(section => section.name === 'tools:sdk')?.text ?? ''
+      expect(sdk).toContain('nested_run_code:')
+      expect(sdk).not.toContain('sandbox_permissions')
+
+      let approvalCount = 0
+      ctx.on('approval/request', () => {
+        approvalCount += 1
+        return Promise.resolve<ApprovalOutcome>('allowed-once')
+      })
+      nestedRuntime.behavior = async (request) => {
+        nestedObservedMode = request.sandboxPolicy?.mode
+        return printed(await request.bindings[0]!.functions.deep_sandboxed!({}))
+      }
+      runtime.behavior = async request => printed(
+        await request.bindings[0]!.functions.nested_run_code!({
+          code: 'return await tools.deep_sandboxed({})',
+          description: 'Run nested program',
+        }),
+      )
+
+      const run = await execute({
+        code: 'return await tools.nested_run_code({ code: "return await tools.deep_sandboxed({})", description: "Run nested program" })',
+        description: 'Escalate outer program and nested program',
+        sandbox_permissions: 'danger-full-access',
+        justification: 'Need full access in nested PTC program',
+      })
+      expect(run).toMatchObject({ isError: false })
+      expect(nestedObservedMode).toBe('danger-full-access')
+      expect(deepObservedMode).toBe('danger-full-access')
+      expect(nestedRuntime.lastRequest?.stateOwner).toBeUndefined()
+      expect(approvalCount).toBe(1)
+    } finally {
+      await nestedRoot.fiber.dispose()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('keeps inner sandbox_permissions and justification when the PTC runtime does not confine', async () => {
+    const { ctx, tools, runtime } = await setup()
+    try {
+      let receivedArgs: unknown
+      ctx.tools.register(defineTool({
+        name: 'confined_child',
+        description: 'Confined child tool under unconfined PTC',
+        parameters: { ...ESCALATION_SCHEMA_FIELDS.command },
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        execute: async (args) => {
+          receivedArgs = args
+          return 'ok'
+        },
+      }))
+      const sdk = (await assembleStep(ctx)).sections.find(section => section.name === 'tools:sdk')?.text ?? ''
+      expect(sdk).toContain('confined_child:')
+      expect(sdk).toContain('sandbox_permissions?:')
+      expect(sdk).toContain('justification?:')
+
+      runtime.behavior = async request => printed(
+        await request.bindings[0]!.functions.confined_child!({
+          sandbox_permissions: 'workspace-write',
+          justification: 'Need write',
+        }),
+      )
+      const result = await tools.execute({
+        callId: brandString<ToolCallId>('unconfined-outer'),
+        name: RUN_CODE_NAME,
+        signal: testToolSignal,
+        arguments: { code: 'return 1', description: 'Invoke confined child' },
+      })
+      expect(result.isError).toBe(false)
+      expect(receivedArgs).toEqual({
+        sandbox_permissions: 'workspace-write',
+        justification: 'Need write',
+      })
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 
   it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, '1000', null])('rejects invalid timeout %s before runtime execution', async (timeoutMs) => {
@@ -3418,6 +3852,581 @@ describe('per-program execution controls', () => {
       expect(ctx.sandboxPolicy.resolve({ session: agent.session }).mode).toBe('read-only')
     } finally { answer.resolve('cancelled'); await result; await ctx.fiber.dispose() }
   })
+
+  it('names the remote exec host and directory in outer escalation approvals and audits while forwarding escalated mode', async () => {
+    const { ctx, runtime, session, execute } = await controlledSetup()
+    try {
+      await ctx.plugin(ExecHostRegistry)
+      const execHosts = ctx.get('execHosts')!
+      const hostId = brandString<ToolHostId>('gpu-box')
+      execHosts.register({ handle: execHosts.handle(hostId), displayName: 'Remote GPU' }, {
+        open: () => Promise.reject(new Error('transport unused in test')),
+      })
+      const capabilitiesSpy = vi.spyOn(execHosts, 'capabilities').mockResolvedValue({
+        platform: 'linux',
+        cwd: '/srv/remote-default',
+        home: '/home/remote',
+        sandbox: { runners: [], enforcement: 'none' },
+      })
+
+      let observedMode: string | undefined
+      let observedParentHost: ToolHostTarget | undefined
+      ctx.tools.register(defineTool({
+        name: 'nested_remote',
+        host: 'bound',
+        description: 'Remote-aware nested tool',
+        parameters: { ...ESCALATION_SCHEMA_FIELDS.command },
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        execute: async (_args, exec) => {
+          observedParentHost = exec.parent?.host
+          observedMode = ctx.sandboxPolicy.resolve({
+            ...exec.agent === undefined ? {} : { session: exec.agent.session },
+            ...exec.parent === undefined ? {} : { parent: exec.parent.token },
+          }).mode
+          return observedMode
+        },
+      }))
+
+      const requests: ApprovalRequest[] = []
+      ctx.on('approval/request', (req) => {
+        requests.push(req)
+        return Promise.resolve<ApprovalOutcome>('allowed-once')
+      })
+      runtime.behavior = async request => printed(await request.bindings[0]!.functions.nested_remote!({}))
+
+      const fallbackDirRun = await execute({
+        code: 'return await tools.nested_remote({})',
+        description: 'Escalate on remote host using capabilities cwd',
+        sandbox_permissions: 'workspace-write',
+        justification: 'Write build artifact on remote',
+      }, testToolSignal, { id: hostId })
+      expect(fallbackDirRun).toMatchObject({ isError: false, value: { logs: ['workspace-write'] } })
+      expect(capabilitiesSpy).toHaveBeenCalledTimes(1)
+      expect(observedParentHost).toEqual({ id: hostId })
+      expect(observedMode).toBe('workspace-write')
+      expect(runtime.lastRequest?.sandboxPolicy?.mode).toBe('read-only')
+      expect(requests[0]?.reason).toBe('escalate sandbox to workspace-write on Remote GPU in /srv/remote-default: Write build artifact on remote')
+      expect(requests[0]?.displayReason?.en).toContain('Remote GPU')
+      expect(requests[0]?.displayReason?.en).toContain('/srv/remote-default')
+
+      const explicitDirRun = await execute({
+        code: 'return await tools.nested_remote({})',
+        description: 'Escalate on remote host using explicit target cwd',
+        sandbox_permissions: 'danger-full-access',
+        justification: 'Override target cwd',
+      }, testToolSignal, { id: hostId, cwd: '/srv/custom-dir' })
+      expect(explicitDirRun).toMatchObject({ isError: false, value: { logs: ['danger-full-access'] } })
+      expect(capabilitiesSpy).toHaveBeenCalledTimes(1)
+      expect(observedMode).toBe('danger-full-access')
+      expect(runtime.lastRequest?.sandboxPolicy?.mode).toBe('read-only')
+      expect(requests[1]?.reason).toBe('escalate sandbox to danger-full-access on Remote GPU in /srv/custom-dir: Override target cwd')
+
+      const askedEvents = session.snapshotEvents().filter(
+        (event): event is SessionEvent<'approval/asked'> => event.type === 'approval/asked',
+      )
+      expect(askedEvents.map(event => event.data.reason)).toEqual([
+        'escalate sandbox to workspace-write on Remote GPU in /srv/remote-default: Write build artifact on remote',
+        'escalate sandbox to danger-full-access on Remote GPU in /srv/custom-dir: Override target cwd',
+      ])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('keeps nested PTC local runtimes at session policy when outer escalation targets a remote exec host', async () => {
+    const { ctx, runtime, execute } = await controlledSetup()
+    const nestedRoot = new Context()
+    try {
+      await ctx.plugin(ExecHostRegistry)
+      const execHosts = ctx.get('execHosts')!
+      const hostId = brandString<ToolHostId>('gpu-box')
+      execHosts.register({ handle: execHosts.handle(hostId), displayName: 'Remote GPU' }, {
+        open: () => Promise.reject(new Error('transport unused in test')),
+      })
+      vi.spyOn(execHosts, 'capabilities').mockResolvedValue({
+        platform: 'linux',
+        cwd: '/srv/remote-default',
+        home: '/home/remote',
+        sandbox: { runners: [], enforcement: 'none' },
+      })
+
+      await nestedRoot.plugin(ConfinedFakeRuntime)
+      const nestedRuntime = nestedRoot.ptcRuntime as ConfinedFakeRuntime
+      const nestedCalls = new PtcCalls(ctx)
+      let deepObservedMode: string | undefined
+      let deepObservedHost: ToolHostTarget | undefined
+      const deepTool = defineTool({
+        name: 'deep_remote',
+        host: 'bound',
+        description: 'Deeply nested remote tool',
+        parameters: { ...ESCALATION_SCHEMA_FIELDS.command },
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        execute: async (_args, exec) => {
+          deepObservedHost = exec.parent?.host
+          deepObservedMode = ctx.sandboxPolicy.resolve({
+            ...exec.agent === undefined ? {} : { session: exec.agent.session },
+            ...exec.parent === undefined ? {} : { parent: exec.parent.token },
+          }).mode
+          return deepObservedMode
+        },
+      })
+      ctx.tools.register(deepTool)
+      const nestedEntry = createRunCodeTransport(
+        ctx,
+        new ToolExecutionPipeline(ctx, {
+          get: name => name === 'deep_remote' ? deepTool : undefined,
+        }),
+        { maxSubCallsPerMinute: 10, maxParallelSubCalls: 2 },
+        nestedCalls,
+        {
+          name: 'nested_remote_run_code',
+          host: 'bound',
+          runtime: () => nestedRuntime,
+          sandboxMode: () => nestedRuntime.sandboxMode,
+          visible: () => true,
+          bindings: () => [deepTool],
+        },
+      )
+      ctx.tools.register(nestedEntry)
+      ctx.on('approval/request', () => Promise.resolve<ApprovalOutcome>('allowed-once'))
+
+      nestedRuntime.behavior = async req => printed(await req.bindings[0]!.functions.deep_remote!({}))
+      runtime.behavior = async req => printed(await req.bindings[0]!.functions.nested_remote_run_code!({
+        code: 'return await tools.deep_remote({})',
+        description: 'Run nested program under remote escalation',
+      }))
+
+      const run = await execute({
+        code: 'return await tools.nested_remote_run_code({ code: "...", description: "..." })',
+        description: 'Escalate outer program on remote host',
+        sandbox_permissions: 'workspace-write',
+        justification: 'Write build artifact on remote',
+      }, testToolSignal, { id: hostId })
+      expect(run.isError).toBe(false)
+      expect(runtime.lastRequest?.sandboxPolicy?.mode).toBe('read-only')
+      expect(nestedRuntime.lastRequest?.sandboxPolicy?.mode).toBe('read-only')
+      expect(nestedRuntime.lastRequest?.stateOwner).toBeDefined()
+      expect(deepObservedHost).toEqual({ id: hostId })
+      expect(deepObservedMode).toBe('workspace-write')
+    } finally {
+      await nestedRoot.fiber.dispose()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('fails closed when outer escalation targets an exec host without an execHosts service', async () => {
+    const { ctx, runtime, execute } = await controlledSetup()
+    try {
+      const onApproval = vi.fn(() => Promise.resolve<ApprovalOutcome>('allowed-once'))
+      ctx.on('approval/request', onApproval)
+
+      const run = await execute({
+        sandbox_permissions: 'workspace-write',
+        justification: 'Need remote write',
+      }, testToolSignal, { id: brandString<ToolHostId>('missing-host') })
+      expect(run.isError).toBe(true)
+      expect(run.isError ? run.error?.info : undefined).toEqual({ name: 'HostUnavailableError', code: 'HOST_UNAVAILABLE' })
+      expect(onApproval).not.toHaveBeenCalled()
+      expect(runtime.lastRequest).toBeUndefined()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('skips remote host resolution for no-op escalation requests', async () => {
+    const { ctx, runtime, session, execute } = await controlledSetup()
+    try {
+      setSandboxMode(session, 'workspace-write')
+      const onApproval = vi.fn(() => Promise.resolve<ApprovalOutcome>('allowed-once'))
+      ctx.on('approval/request', onApproval)
+      runtime.behavior = async () => printed('ok')
+
+      const runWithoutService = await execute({
+        sandbox_permissions: 'workspace-write',
+        justification: 'Same as current session mode',
+      }, testToolSignal, { id: brandString<ToolHostId>('gpu-box') })
+      expect(runWithoutService).toMatchObject({ isError: false, value: { logs: ['ok'] } })
+      expect(onApproval).not.toHaveBeenCalled()
+
+      await ctx.plugin(ExecHostRegistry)
+      const execHosts = ctx.get('execHosts')!
+      const hostId = brandString<ToolHostId>('gpu-box')
+      execHosts.register({ handle: execHosts.handle(hostId), displayName: 'Remote GPU' }, {
+        open: () => Promise.reject(new Error('transport unused in test')),
+      })
+      const capabilitiesSpy = vi.spyOn(execHosts, 'capabilities')
+
+      const runWithService = await execute({
+        sandbox_permissions: 'workspace-write',
+        justification: 'Same as current session mode',
+      }, testToolSignal, { id: hostId })
+      expect(runWithService).toMatchObject({ isError: false, value: { logs: ['ok'] } })
+      expect(capabilitiesSpy).not.toHaveBeenCalled()
+      expect(onApproval).not.toHaveBeenCalled()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('fails without asking approval when remote host capabilities reject or abort', async () => {
+    const { ctx, runtime, execute } = await controlledSetup()
+    try {
+      await ctx.plugin(ExecHostRegistry)
+      const execHosts = ctx.get('execHosts')!
+      const hostId = brandString<ToolHostId>('gpu-box')
+      execHosts.register({ handle: execHosts.handle(hostId), displayName: 'Remote GPU' }, {
+        open: () => Promise.reject(new Error('transport unused in test')),
+      })
+      const onApproval = vi.fn(() => Promise.resolve<ApprovalOutcome>('allowed-once'))
+      ctx.on('approval/request', onApproval)
+
+      vi.spyOn(execHosts, 'capabilities').mockRejectedValueOnce(new HarnessError('ssh handshake failed', 'SSH_HANDSHAKE_FAILED'))
+      const rejectedRun = await execute({
+        sandbox_permissions: 'workspace-write',
+        justification: 'Need remote write',
+      }, testToolSignal, { id: hostId })
+      expect(rejectedRun.isError).toBe(true)
+      expect(rejectedRun.isError ? rejectedRun.error?.info : undefined).toEqual({
+        name: 'HarnessError',
+        code: 'SSH_HANDSHAKE_FAILED',
+      })
+      expect(rejectedRun.isError ? rejectedRun.error?.message : '').toContain('ssh handshake failed')
+      expect(onApproval).not.toHaveBeenCalled()
+      expect(runtime.lastRequest).toBeUndefined()
+
+      const controller = new AbortController()
+      const capabilitiesEntered = Promise.withResolvers<undefined>()
+      const capabilitiesSpy = vi.spyOn(execHosts, 'capabilities').mockImplementationOnce((_handle, { signal }) => {
+        capabilitiesEntered.resolve(undefined)
+        if (signal.aborted) return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'))
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'))
+          }, { once: true })
+        })
+      })
+      const pending = execute({
+        sandbox_permissions: 'workspace-write',
+        justification: 'Need remote write',
+      }, controller.signal, { id: hostId })
+      await capabilitiesEntered.promise
+      controller.abort(new Error('caller cancelled'))
+      const abortedRun = await pending
+      expect(capabilitiesSpy).toHaveBeenCalledTimes(2)
+      expect(abortedRun.isError).toBe(true)
+      expect(abortedRun.isError ? abortedRun.error?.info : undefined).toEqual({ name: 'AbortError', code: TOOL_ABORTED })
+      expect(onApproval).not.toHaveBeenCalled()
+      expect(runtime.lastRequest).toBeUndefined()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('fails with SANDBOX_ESCALATION_UNAVAILABLE without calling capabilities when approval is unavailable', async () => {
+    const { ctx, runtime, execute } = await controlledSetup(false)
+    try {
+      await ctx.plugin(ExecHostRegistry)
+      const execHosts = ctx.get('execHosts')!
+      const hostId = brandString<ToolHostId>('gpu-box')
+      execHosts.register({ handle: execHosts.handle(hostId), displayName: 'Remote GPU' }, {
+        open: () => Promise.reject(new Error('transport unused in test')),
+      })
+      const capabilitiesSpy = vi.spyOn(execHosts, 'capabilities')
+
+      const run = await execute({
+        sandbox_permissions: 'workspace-write',
+        justification: 'Need remote write',
+      }, testToolSignal, { id: hostId })
+      expect(run.isError).toBe(true)
+      expect(run.isError ? run.error?.info : undefined).toEqual({
+        name: 'SandboxEscalationError',
+        code: 'SANDBOX_ESCALATION_UNAVAILABLE',
+      })
+      expect(capabilitiesSpy).not.toHaveBeenCalled()
+      expect(runtime.lastRequest).toBeUndefined()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('omits local escalation retry guidance when a remote-host program hits local sandbox denial', async () => {
+    const { ctx, runtime, execute } = await controlledSetup()
+    try {
+      await ctx.plugin(ExecHostRegistry)
+      const execHosts = ctx.get('execHosts')!
+      const hostId = brandString<ToolHostId>('gpu-box')
+      execHosts.register({ handle: execHosts.handle(hostId), displayName: 'Remote GPU' }, {
+        open: () => Promise.reject(new Error('transport unused in test')),
+      })
+      vi.spyOn(execHosts, 'capabilities').mockResolvedValue({
+        platform: 'linux',
+        cwd: '/srv/remote-default',
+        home: '/home/remote',
+        sandbox: { runners: [], enforcement: 'none' },
+      })
+      ctx.on('approval/request', () => Promise.resolve<ApprovalOutcome>('allowed-once'))
+      runtime.behavior = async () => ({
+        output: [{ type: 'text', text: 'EACCES local write denied' }],
+        sandbox: { mode: 'read-only', denied: true, enforcement: 'full' },
+        error: { kind: 'exception', message: 'EACCES' },
+      })
+
+      const expectedRemoteGuidance = 'Remote-host escalation approves only bound tools on that host; this program stays in its local standing sandbox mode, so re-escalating run_code will not widen local access. Use bound remote tools or ask the user to switch the session permission mode instead. Earlier effects may already have completed: inspect them before explicitly retrying. Programs are never replayed automatically.'
+      const run = await execute({
+        sandbox_permissions: 'workspace-write',
+        justification: 'Write on remote host',
+      }, testToolSignal, { id: hostId })
+      expect(run.isError).toBe(true)
+      expect(run.isError ? run.error?.message : '').not.toContain('Request wider access')
+      expect(run.isError ? run.error?.message : '').toContain(expectedRemoteGuidance)
+
+      runtime.behavior = async () => ({
+        output: [{ type: 'text', text: 'partial read' }],
+        sandbox: { mode: 'read-only', denied: true, enforcement: 'full' },
+      })
+      const plainTextDenied = await execute({
+        sandbox_permissions: 'workspace-write',
+        justification: 'Write on remote host',
+      }, testToolSignal, { id: hostId })
+      expect(plainTextDenied.isError).toBe(false)
+      const plainText = plainTextDenied.content.map(block => block.type === 'text' ? block.text : '').join('\n')
+      expect(plainText).not.toContain('Request wider access')
+      expect(plainText).toContain(expectedRemoteGuidance)
+
+      ctx.on('tools/post-execute', async (_exec, result, next) => {
+        const decision = await next()
+        if (decision.kind === 'accept' && !result.isError) {
+          return { kind: 'accept', value: { logs: ['replaced'], sandbox: { mode: 'read-only', denied: true, enforcement: 'full' } } }
+        }
+        return decision
+      })
+      const replacedDenied = await execute({
+        sandbox_permissions: 'workspace-write',
+        justification: 'Write on remote host',
+      }, testToolSignal, { id: hostId })
+      expect(replacedDenied.isError).toBe(false)
+      const replacedText = replacedDenied.content.map(block => block.type === 'text' ? block.text : '').join('\n')
+      expect(replacedText).not.toContain('Request wider access')
+      expect(replacedText).toContain('The read-only file sandbox denied an operation.')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('uses a temporary local process when a nested PTC entry shares an active persistent runtime under remote escalation', async () => {
+    const { ctx, agent, runtime, execute } = await controlledSetup()
+    try {
+      await ctx.plugin(ExecHostRegistry)
+      const execHosts = ctx.get('execHosts')!
+      const hostId = brandString<ToolHostId>('gpu-box')
+      execHosts.register({ handle: execHosts.handle(hostId), displayName: 'Remote GPU' }, {
+        open: () => Promise.reject(new Error('transport unused in test')),
+      })
+      vi.spyOn(execHosts, 'capabilities').mockResolvedValue({
+        platform: 'linux',
+        cwd: '/srv/remote-default',
+        home: '/home/remote',
+        sandbox: { runners: [], enforcement: 'none' },
+      })
+
+      let deepObservedMode: string | undefined
+      const deepTool = defineTool({
+        name: 'deep_shared_remote',
+        host: 'bound',
+        description: 'Remote tool inside nested shared-runtime program',
+        parameters: { ...ESCALATION_SCHEMA_FIELDS.command },
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        execute: async (_args, exec) => {
+          deepObservedMode = ctx.sandboxPolicy.resolve({
+            ...exec.agent === undefined ? {} : { session: exec.agent.session },
+            ...exec.parent === undefined ? {} : { parent: exec.parent.token },
+          }).mode
+          return deepObservedMode
+        },
+      })
+      ctx.tools.register(deepTool)
+      const nestedCalls = new PtcCalls(ctx)
+      const nestedEntry = createRunCodeTransport(
+        ctx,
+        new ToolExecutionPipeline(ctx, {
+          get: name => name === 'deep_shared_remote' ? deepTool : undefined,
+        }),
+        { maxSubCallsPerMinute: 10, maxParallelSubCalls: 2 },
+        nestedCalls,
+        {
+          name: 'nested_shared_run_code',
+          host: 'bound',
+          runtime: () => runtime,
+          sandboxMode: () => runtime.sandboxMode,
+          visible: () => true,
+          bindings: () => [deepTool],
+        },
+      )
+      ctx.tools.register(nestedEntry)
+      ctx.on('approval/request', () => Promise.resolve<ApprovalOutcome>('allowed-once'))
+
+      Object.defineProperty(runtime, 'retainsState', { get: () => true })
+      let nestedResultText = ''
+      const observedStateOwners: Array<object | undefined> = []
+      let step = 0
+      runtime.behavior = async (request) => {
+        observedStateOwners.push(request.stateOwner)
+        if (step === 0) {
+          step = 1
+          const res = await request.bindings[0]!.functions.nested_shared_run_code!({
+            code: 'return await tools.deep_shared_remote({})',
+            description: 'Nested call sharing outer persistent runtime',
+          })
+          return printed(res)
+        }
+        return printed(await request.bindings[0]!.functions.deep_shared_remote!({}))
+      }
+      ctx.on('tools/result', (exec, result) => {
+        if (exec.name === 'nested_shared_run_code' && !result.isError) {
+          nestedResultText = result.content.map(block => block.type === 'text' ? block.text : '').join('\n')
+        }
+      })
+
+      const run = await execute({
+        code: 'return await tools.nested_shared_run_code({ code: "...", description: "..." })',
+        description: 'Outer call on remote host with shared runtime child',
+        sandbox_permissions: 'workspace-write',
+        justification: 'Write on remote host',
+      }, testToolSignal, { id: hostId })
+      expect(run.isError).toBe(false)
+      expect(observedStateOwners[0]).toBeDefined()
+      expect(observedStateOwners[1]).toBeUndefined()
+      expect(nestedResultText).toBe("workspace-write\nNote: this nested program ran in a temporary environment without the enclosing program's retained variables.")
+      expect(deepObservedMode).toBe('workspace-write')
+
+      // Error path when nested busy runtime throws still includes the ephemeral notice.
+      let failStep = 0
+      let nestedErrorText = ''
+      runtime.behavior = async (request) => {
+        if (failStep === 0) {
+          failStep = 1
+          await expect(request.bindings[0]!.functions.nested_shared_run_code!({
+            code: 'throw new Error("nested boom")',
+            description: 'Nested failure on busy persistent runtime',
+          })).rejects.toThrow("Note: this nested program ran in a temporary environment without the enclosing program's retained variables.")
+          return printed('recovered')
+        }
+        return { output: [], error: { kind: 'exception', message: 'nested boom' } }
+      }
+      ctx.on('tools/result', (exec, result) => {
+        if (exec.name === 'nested_shared_run_code' && result.isError) {
+          nestedErrorText = result.error.message
+        }
+      })
+      const recovered = await execute({
+        code: 'return await tools.nested_shared_run_code({ code: "...", description: "..." })',
+        description: 'Verify ephemeral notice on nested failure',
+        sandbox_permissions: 'workspace-write',
+        justification: 'Write on remote host',
+      }, testToolSignal, { id: hostId })
+      expect(recovered.isError).toBe(false)
+      expect(nestedErrorText).toContain("Note: this nested program ran in a temporary environment without the enclosing program's retained variables.")
+
+      // Rejected concurrent call on a separate registry must not delete the active outer call's token from [activePtcRuntimes].
+      const outerGate = Promise.withResolvers<undefined>()
+      const outerEntered = Promise.withResolvers<undefined>()
+      let concurrentStep = 0
+      const concurrentOwners: Array<object | undefined> = []
+      runtime.behavior = async (request) => {
+        concurrentOwners.push(request.stateOwner)
+        if (concurrentStep === 0) {
+          concurrentStep = 1
+          outerEntered.resolve(undefined)
+          await outerGate.promise
+          return printed(await request.bindings[0]!.functions.nested_shared_run_code!({
+            code: 'return await tools.deep_shared_remote({})',
+            description: 'Nested call after concurrent top-level call settles',
+          }))
+        }
+        return printed(await request.bindings[0]!.functions.deep_shared_remote!({}))
+      }
+      const outerRun = execute({
+        code: 'await wait(); return await tools.nested_shared_run_code({ ... })',
+        description: 'Outer call holding active runtime token',
+        sandbox_permissions: 'workspace-write',
+        justification: 'Write on remote host',
+      }, testToolSignal, { id: hostId })
+      await outerEntered.promise
+      const concurrentTopLevel = executeDefinitionFixture(ctx, nestedEntry, {
+        callId: brandString<ToolCallId>('concurrent-nested-entry'),
+        name: 'nested_shared_run_code',
+        arguments: { code: 'return 1', description: 'Concurrent call on separate PtcCalls' },
+        agent,
+        signal: testToolSignal,
+      })
+      outerGate.resolve(undefined)
+      const [finishedOuter] = await Promise.all([outerRun, concurrentTopLevel])
+      expect(finishedOuter.isError).toBe(false)
+      expect(concurrentOwners[0]).toBeDefined()
+      expect(concurrentOwners.at(-1)).toBeUndefined()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('does not abort a nested escalated PTC call when a same-mode sandbox/mode event is logged', async () => {
+    const { ctx, runtime, session, execute } = await controlledSetup()
+    const nestedRoot = new Context()
+    try {
+      setSandboxMode(session, 'workspace-write')
+      await nestedRoot.plugin(ConfinedFakeRuntime)
+      const nestedRuntime = nestedRoot.ptcRuntime as ConfinedFakeRuntime
+      const nestedCalls = new PtcCalls(ctx)
+      const deepTool = defineTool({
+        name: 'deep_mode_check',
+        description: 'Check inherited mode',
+        parameters: { ...ESCALATION_SCHEMA_FIELDS.command },
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        execute: async (_args, exec) => ctx.sandboxPolicy.resolve({
+          ...exec.agent === undefined ? {} : { session: exec.agent.session },
+          ...exec.parent === undefined ? {} : { parent: exec.parent.token },
+        }).mode,
+      })
+      ctx.tools.register(deepTool)
+      ctx.tools.register(createRunCodeTransport(
+        ctx,
+        new ToolExecutionPipeline(ctx, {
+          get: name => name === 'deep_mode_check' ? deepTool : undefined,
+        }),
+        { maxSubCallsPerMinute: 10, maxParallelSubCalls: 2 },
+        nestedCalls,
+        {
+          name: 'nested_same_mode_run_code',
+          runtime: () => nestedRuntime,
+          sandboxMode: () => nestedRuntime.sandboxMode,
+          visible: () => true,
+          bindings: () => [deepTool],
+        },
+      ))
+      ctx.on('approval/request', () => Promise.resolve<ApprovalOutcome>('allowed-once'))
+
+      nestedRuntime.behavior = async (request) => {
+        setSandboxMode(session, 'workspace-write')
+        return printed(await request.bindings[0]!.functions.deep_mode_check!({}))
+      }
+      runtime.behavior = async request => printed(await request.bindings[0]!.functions.nested_same_mode_run_code!({
+        code: 'return await tools.deep_mode_check({})',
+        description: 'Nested call during same-mode event',
+      }))
+
+      const run = await execute({
+        code: 'return await tools.nested_same_mode_run_code({ code: "...", description: "..." })',
+        description: 'Outer escalated call with same-mode session event',
+        sandbox_permissions: 'danger-full-access',
+        justification: 'Need full access',
+      })
+      expect(run.isError).toBe(false)
+      expect(run.content.map(block => block.type === 'text' ? block.text : '').join('\n')).toContain('danger-full-access')
+    } finally {
+      await nestedRoot.fiber.dispose()
+      await ctx.fiber.dispose()
+    }
+  })
 })
 
 describe('PTC state ownership', () => {
@@ -3460,6 +4469,7 @@ it.each([
 ] as const)('settles nested calls after the PTC $unload fiber unloads (Agent: $owned)', async ({ owned, unload }) => {
   const ctx = new Context()
   provideWorkingDirectoryFixture(ctx)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjections)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
@@ -3479,7 +4489,7 @@ it.each([
     await release.promise
     return printed(await request.bindings[0]!.functions.echo!({}))
   }
-  const agent = { ctx, id: brandString<SessionId>('unloading-ptc'), session: Session.create(brandString<SessionId>('unloading-ptc')) } as Agent
+  const agent = { ctx, id: brandString<SessionId>('unloading-ptc'), session: await createUnpublishedSession(ctx, { id: brandString<SessionId>('unloading-ptc') }) as SessionInterface } as Agent
   const input = {
     calls: [{ type: 'tool-call' as const, id: brandString<ToolCallId>('unloading-program'), name: RUN_CODE_NAME,
       arguments: JSON.stringify({ code: 'return await tools.echo({})', description: 'Invoke retained tool after unload' }) }],
@@ -3500,6 +4510,74 @@ it.each([
     await Promise.allSettled([pending])
     await ctx.fiber.dispose()
   }
+})
+
+it('releases retained environments on idle and active workspace root changes before the next step', async () => {
+  const { ctx, runtime } = await setup()
+  onTestFinished(async () => { await ctx.fiber.dispose() })
+  vi.spyOn(runtime, 'retainsState', 'get').mockReturnValue(true)
+  vi.spyOn(runtime, 'sandboxMode', 'get').mockReturnValue('read-only')
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(SandboxPolicy, { mode: 'read-only', workspaceRoot: process.cwd() })
+  const { agent } = await mintAgentScope(ctx, 'workspace-release', await createLiveSession(ctx, { id: brandString<SessionId>('workspace-release') }))
+  const release = vi.spyOn(runtime, 'release').mockImplementation(async (owner) => {
+    runtime.loseState(owner)
+  })
+  const step = () => ctx.waterfall('agent/pre-step', {
+    agent, messages: [], turn: 1, step: 1, signal: testToolSignal, modelSelection: { provider: 'mock', model: 'mock' },
+  }, async () => ({ kind: 'enter', messages: [] }))
+
+  expect((await runCode(ctx, 'let value = 1', { agent })).isError).toBe(false)
+  const base = await ctx.workingDirectory.ensure(agent, testToolSignal)
+  agent.session.append('workspace-root/change', { cwd: `${base}-next` })
+  const proposal = await step()
+  expect(release).toHaveBeenCalledTimes(1)
+  expect(proposal).toMatchObject({ kind: 'enter', messages: [{ source: { kind: 'ptc-mode' } }] })
+  if (proposal.kind !== 'enter') throw new Error('Expected a model step')
+  agent.session.append('user/message', proposal.messages[0]!, { surfaceOp: 'append' })
+
+  ctx.tools.register(defineTool({
+    name: 'switch_root', description: 'Switch workspace root.', parameters: {},
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    execute: async () => {
+      agent.session.append('workspace-root/change', { cwd: `${base}-third` })
+      return 'switched'
+    },
+  }))
+  runtime.behavior = async (request) => {
+    await request.bindings[0]!.functions.switch_root!({})
+    await new Promise<void>((resolve) => {
+      request.signal?.addEventListener('abort', () => { resolve() }, { once: true })
+    })
+    return { output: [], error: { kind: 'abort', message: 'aborted' } }
+  }
+  const active = await runCode(ctx, 'await tools.switch_root({})', { agent })
+  expect(active.isError).toBe(true)
+  expect(release).toHaveBeenCalledTimes(2)
+  expect(await step()).toMatchObject({ kind: 'enter', messages: [{ source: { kind: 'ptc-mode' } }] })
+})
+
+it('keeps the latest idle release tracked when a prior workspace-root release fails', async () => {
+  const { ctx, runtime } = await setup()
+  onTestFinished(async () => { await ctx.fiber.dispose() })
+  vi.spyOn(runtime, 'retainsState', 'get').mockReturnValue(true)
+  vi.spyOn(runtime, 'sandboxMode', 'get').mockReturnValue('read-only')
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(SandboxPolicy, { mode: 'read-only', workspaceRoot: process.cwd() })
+  const { agent } = await mintAgentScope(ctx, 'workspace-release-overlap', await createLiveSession(ctx, { id: brandString<SessionId>('workspace-release-overlap') }))
+  const first = Promise.withResolvers<undefined>()
+  const release = vi.spyOn(runtime, 'release').mockImplementationOnce(() => first.promise)
+
+  expect((await runCode(ctx, 'let value = 1', { agent })).isError).toBe(false)
+  const base = await ctx.workingDirectory.ensure(agent, testToolSignal)
+  agent.session.append('workspace-root/change', { cwd: `${base}-first` })
+  agent.session.append('workspace-root/change', { cwd: `${base}-second` })
+  first.reject(new Error('release failed'))
+
+  expect(await ctx.waterfall('agent/pre-step', {
+    agent, messages: [], turn: 1, step: 1, signal: testToolSignal, modelSelection: { provider: 'mock', model: 'mock' },
+  }, async () => ({ kind: 'enter', messages: [] }))).toEqual({ kind: 'enter', messages: [] })
+  expect(release).toHaveBeenCalledTimes(1)
 })
 
 function admittedMessages(assembly: import('@deepseek-ai/dsh-system-prompt').PromptAssembly) {

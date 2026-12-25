@@ -9,7 +9,8 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from 'n
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import ts from 'typescript'
-import { deriveEventMessage, foldSurface, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { deriveEventMessage, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { foldSurface } from '@deepseek-ai/dsh-session-store'
 import { releasedV0SessionFormatCodec } from '@deepseek-ai/dsh-session-format-v0-to-v1'
 import type { SessionFormatEvent, SessionFormatMigrationContext } from '@deepseek-ai/dsh-session-format'
 import { assertWorkspaceOutsideTemp, outsideTempWorkspaceParent } from '../../scripts/snapshot-workspace-parent.ts'
@@ -96,14 +97,41 @@ interface SessionLog {
   readonly header: JsonObject
 }
 
-/** Keep the cwd text priced by compaction independent of the platform's temporary-root length. */
-async function compactionWorkspaceOptions(): Promise<{ tempDirParent: string; tempDirPrefix: string }> {
+/** The recorded size of a scenario's JSON-quoted cwd text, in the unit that scenario's output counts. */
+interface FixedCwdLength {
+  readonly length: number
+  /** `chars` for UTF-16 code units; `utf8` for UTF-8 bytes. */
+  readonly unit: 'chars' | 'utf8'
+}
+
+/**
+ * Scenarios whose recorded output counts the bytes of text that serializes the
+ * cwd, with the JSON-quoted cwd length each was recorded at. Compaction prices
+ * the runtime context in characters. The session-reference spill records the
+ * UTF-8 byte size of a transcript that serializes the source's cwd verbatim;
+ * its 360-byte preview budget holds the source's whole latest message beside a
+ * cwd of at most 176 bytes, so 128 keeps that preview intact while covering
+ * every CI temporary root.
+ */
+const FIXED_CWD_LENGTHS: ReadonlyMap<string, FixedCwdLength> = new Map([
+  ['compaction-recovery', { length: 192, unit: 'chars' }],
+  ['session-reference-spill', { length: 128, unit: 'utf8' }],
+])
+
+/**
+ * Keep the JSON-quoted cwd text at one recorded size, independent of the platform's temporary-root length.
+ * @param fixed - the recorded size of the JSON-quoted cwd and its unit.
+ * @returns the temporary-directory parent and padded prefix for `runLoaderSmoke`.
+ */
+async function fixedCwdLengthWorkspaceOptions(fixed: FixedCwdLength): Promise<{ tempDirParent: string; tempDirPrefix: string }> {
   const tempDirParent = await realpath(tmpdir())
   const prefix = 'dsh-log-snap-'
   // mkdtemp appends six characters; JSON quoting is part of the runtime-context text.
-  const unpaddedLength = JSON.stringify(join(tempDirParent, `${prefix}XXXXXX`)).length
-  const paddingLength = 192 - unpaddedLength
-  if (paddingLength < 0) throw new Error('compaction snapshot temporary root exceeds its fixed cwd text length')
+  const quoted = JSON.stringify(join(tempDirParent, `${prefix}XXXXXX`))
+  const unpaddedLength = fixed.unit === 'utf8' ? Buffer.byteLength(quoted, 'utf8') : quoted.length
+  // The ASCII padding adds one byte per character under either unit.
+  const paddingLength = fixed.length - unpaddedLength
+  if (paddingLength < 0) throw new Error('snapshot temporary root exceeds its fixed cwd text length')
   return { tempDirParent, tempDirPrefix: prefix + '-'.repeat(paddingLength) }
 }
 
@@ -196,7 +224,17 @@ function contextOf(logs: readonly string[]): NormalizeContext {
   }
 }
 
-async function persistedSessions(cwd: string): Promise<SessionLog[]> {
+/**
+ * Read every persisted Session of a run, primary first. The primary is the
+ * root Session carrying `task`, the scenario's user task; a scenario that
+ * seeds other root Sessions before its conversation (the session-list tools)
+ * lists them after it as child roles in creation order. Without `task` the
+ * earliest root Session is the primary.
+ * @param cwd - the run's working directory.
+ * @param task - the scenario task text that identifies the primary Session.
+ * @returns the persisted logs in fixture-role order.
+ */
+async function persistedSessions(cwd: string, task?: string): Promise<SessionLog[]> {
   const root = join(cwd, '.dsh', 'sessions')
   const files = latestPersistedSessionPaths(await readdir(root, { recursive: true }))
   const logs = await Promise.all(files.map(async (file): Promise<SessionLog> => {
@@ -220,6 +258,9 @@ async function persistedSessions(cwd: string): Promise<SessionLog[]> {
       const childOrder = (catalogOrder?.get(left.header.id) ?? Infinity) - (catalogOrder?.get(right.header.id) ?? Infinity)
       if (childOrder) return childOrder
     }
+    const leftPrimary = task !== undefined && taskFromSession(left.content) === task
+    const rightPrimary = task !== undefined && taskFromSession(right.content) === task
+    if (leftPrimary !== rightPrimary) return leftPrimary ? -1 : 1
     return Number(left.header.createdAt) - Number(right.header.createdAt)
   })
 }
@@ -509,7 +550,7 @@ const workspaceSetups: Record<string, (cwd: string) => Promise<void>> = {
   },
   async 'cua-script-guidance'(cwd) {
     // Keep the real prompt's bridge URL under the fixture workspace on every host.
-    const source = join(repoRoot, 'packages/experimental/cua')
+    const source = join(repoRoot, 'packages/computer-use/cua')
     const target = join(cwd, 'cua-runtime')
     const face = resolveExampleMode() === 'lib' ? 'lib' : 'src'
     const extension = face === 'lib' ? 'js' : 'ts'
@@ -517,7 +558,11 @@ const workspaceSetups: Record<string, (cwd: string) => Promise<void>> = {
     await cp(join(source, face), join(target, face), { recursive: true })
     await copyFile(join(source, 'package.json'), join(target, 'package.json'))
     await symlink(join(source, 'node_modules'), join(target, 'node_modules'), 'dir')
-    await copyFile(join(repoRoot, `packages/experimental/cua-macos/${guidanceDirectory}/guidance.${extension}`), join(target, `guidance.${extension}`))
+    const macos = join(repoRoot, 'packages/computer-use/cua-macos', guidanceDirectory)
+    for (const module of ['guidance', 'input-gap']) {
+      const filename = `${module}.${extension}`
+      await copyFile(join(macos, filename), join(target, filename))
+    }
   },
   async 'dsh-doc-resources'(cwd) {
     await cp(join(repoRoot, 'packages/preset/agent-preset/skills/dsh-doc'), join(cwd, '.dsh/skills/dsh-doc'), { recursive: true })
@@ -643,7 +688,10 @@ function pinOf(scenario: HeadlessScenario): HeadlessScenario {
   return pin
 }
 
-function spillReferenceSource(events: readonly JsonObject[], label: string): JsonObject {
+/** The stored `reference-source` fixture is the scenario's second Session role, so id redaction names it `{{session:2}}`. */
+const SPILL_SOURCE_ID = '{{session:2}}'
+
+function spillReferenceSource(events: readonly JsonObject[], label: string, sourceId: string): JsonObject {
   const messages = events.filter((event) => {
     const source = (event.data as JsonObject | undefined)?.source as JsonObject | undefined
     return event.type === 'user/message' && source?.kind === 'session-reference'
@@ -653,15 +701,17 @@ function spillReferenceSource(events: readonly JsonObject[], label: string): Jso
   expect(source).toMatchObject({ kind: 'session-reference', form: 'recall', version: 1 })
   const references = source.references as JsonObject[]
   expect(references, `${label}: referenced Session count`).toHaveLength(1)
-  expect(references[0]?.sessionId, `${label}: referenced Session id`).toBe('reference-source')
+  expect(references[0]?.sessionId, `${label}: referenced Session id`).toBe(sourceId)
   return references[0]!
 }
 
-function sessionReferenceSpillExpected(actual: readonly JsonObject[], expectedLog: string, recordedVersion: number): JsonObject[] {
+function sessionReferenceSpillExpected(
+  actual: readonly JsonObject[], expectedLog: string, recordedVersion: number, sourceId: string,
+): JsonObject[] {
   const expected = records(expectedLog)
-  const actualReference = spillReferenceSource(actual, 'actual session-reference-spill')
-  const expectedReference = spillReferenceSource(expected, 'expected session-reference-spill')
-  // source-session.ts creates reference-source anew with Session.create() for each run.
+  const actualReference = spillReferenceSource(actual, 'actual session-reference-spill', sourceId)
+  const expectedReference = spillReferenceSource(expected, 'expected session-reference-spill', sourceId)
+  // source-session.ts builds reference-source anew through Session data for each run.
   expect(actualReference.capturedFormatVersion, 'fresh reference-source generation').toBe(SESSION_FORMAT_VERSION)
   expect(expectedReference.capturedFormatVersion, 'recorded reference-source generation').toBe(recordedVersion)
   expectedReference.capturedFormatVersion = SESSION_FORMAT_VERSION
@@ -752,12 +802,12 @@ function verifyTeamTaskInbox(logs: readonly SessionLog[]): void {
     .toEqual([{ type: 'text', text: '{"timedOut":true}' }])
 }
 
-/** Preserve successful native, program, direct-child, and workflow execution in one flow. */
+/** Check native and programmatic tools plus two sequential child activations. */
 function verifyAdvancedToolchain(logs: readonly SessionLog[]): void {
   expect(logs).toHaveLength(3)
   const events = parseSessionLog(logs[0]!.content)
   const calls = events.flatMap(event => event.type === 'tool/call' ? [event.data.name] : [])
-  expect(calls).toEqual(['cordis_inspect', 'run_code', 'subagent', 'workflow', 'cordis_inspect'])
+  expect(calls).toEqual(['cordis_inspect', 'run_code', 'subagent', 'subagent', 'cordis_inspect'])
   const results = events.flatMap(event => event.type === 'tool/result' ? [event.data.message] : [])
   expect(results).toHaveLength(5)
   expect(results.every(result => result.isError === false)).toBe(true)
@@ -774,18 +824,20 @@ function verifyAdvancedToolchain(logs: readonly SessionLog[]): void {
       sender: event.data.source.senderSessionId,
       text: event.data.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n'),
     }] : [])
-  expect(completions).toHaveLength(1)
-  expect(completions[0]?.sender).toBe(logs[1]!.header.id)
-  expect(completions[0]?.text).toContain('DIRECT_CHILD_OK')
-  expect(textOf(3)).toContain('WORKFLOW_CHILD_OK')
+  expect(completions).toEqual([
+    { sender: logs[1]!.header.id, text: expect.stringContaining('DIRECT_CHILD_OK') },
+    { sender: logs[2]!.header.id, text: expect.stringContaining('SECOND_CHILD_OK') },
+  ])
+  expect(textOf(3)).toBe('started subagent agent-2')
   expect(finalTextFromSession(logs[1]!.content)).toBe('DIRECT_CHILD_OK')
-  expect(finalTextFromSession(logs[2]!.content)).toBe('WORKFLOW_CHILD_OK')
+  expect(finalTextFromSession(logs[2]!.content)).toBe('SECOND_CHILD_OK')
   const headers = events.flatMap(event => event.type === 'request/header' ? [event.data.header] : [])
   expect(headers).toHaveLength(3)
   expect(headers[1]!.tools?.map(tool => tool.name)).toEqual(['run_code'])
   for (const header of [headers[0]!, headers[2]!]) {
     const names = header.tools?.map(tool => tool.name) ?? []
-    expect(names).toEqual(expect.arrayContaining(['cordis_inspect', 'subagent', 'workflow']))
+    expect(names).toEqual(expect.arrayContaining(['cordis_inspect', 'subagent']))
+    expect(names).not.toContain('workflow')
     expect(names).not.toContain('run_code')
   }
 }
@@ -872,7 +924,7 @@ function verifyNoMcpServers(log: string, ptc: boolean): void {
   for (const prompt of prompts) {
     expect(prompt).not.toMatch(/\bMCP\b|mcp__/)
     expect(prompt).not.toMatch(/list_mcp_resources|list_mcp_resource_templates|read_mcp_resource/)
-    if (ptc) expect(prompt).toContain('declare const tools:')
+    if (ptc) expect(prompt).toContain('tools.bash: (args:')
   }
 }
 
@@ -1357,16 +1409,18 @@ describe('headless recorded-session snapshots', () => {
     const fixture = await readFile(join(snapshotsRoot, 'session-reference-spill/session.v3.jsonl'), 'utf8')
     const recordedVersion = sessionHeaderVersion(fixture, 'session-reference-spill fixture')
     expect(recordedVersion).toBe(3)
+    // The retained V3 generation recorded an unstored source under its literal id.
+    const sourceId = 'reference-source'
     const normalized = normalizeSessionSnapshots([fixture], contextOf([fixture]))[0]!
     const actual = records(normalized)
-    spillReferenceSource(actual, 'fresh source').capturedFormatVersion = SESSION_FORMAT_VERSION
+    spillReferenceSource(actual, 'fresh source', sourceId).capturedFormatVersion = SESSION_FORMAT_VERSION
 
-    expect(sessionReferenceSpillExpected(actual, normalized, recordedVersion)).toEqual(actual)
-    expect(() => sessionReferenceSpillExpected(records(normalized), normalized, recordedVersion))
+    expect(sessionReferenceSpillExpected(actual, normalized, recordedVersion, sourceId)).toEqual(actual)
+    expect(() => sessionReferenceSpillExpected(records(normalized), normalized, recordedVersion, sourceId))
       .toThrow('fresh reference-source generation')
-    expect(() => sessionReferenceSpillExpected(actual, normalized, SESSION_FORMAT_VERSION))
+    expect(() => sessionReferenceSpillExpected(actual, normalized, SESSION_FORMAT_VERSION, sourceId))
       .toThrow('recorded reference-source generation')
-    expect(spillReferenceSource(records(normalized), 'unchanged fixture').capturedFormatVersion).toBe(3)
+    expect(spillReferenceSource(records(normalized), 'unchanged fixture', sourceId).capturedFormatVersion).toBe(3)
     expect(await readFile(join(snapshotsRoot, 'session-reference-spill/session.v3.jsonl'), 'utf8')).toBe(fixture)
   })
 
@@ -1438,12 +1492,13 @@ describe('headless recorded-session snapshots', () => {
       const locatorRoot = snapshotSpillRoot(fixturePath)
       const mcpDemo = ['plugin-manager-mcp', 'mcp-template-error', 'mcp-oauth-error', 'mcp-tool-loading', 'linear-plugin', 'notion-plugin', 'tencent-docs-plugin'].includes(scenario.name)
         ? await startHttpMcpFixture({ rejectToolCalls: scenario.name === 'mcp-template-error', authorizationFailure: scenario.name === 'mcp-oauth-error' }) : undefined
+      const fixedCwdLength = FIXED_CWD_LENGTHS.get(scenario.name)
       let result: Awaited<ReturnType<typeof runLoaderSmoke>>
       try {
         result = await runLoaderSmoke({
           label: `${scenario.name} headless snapshot`,
           tempDirPrefix: 'dsh-log-snap-',
-          ...(scenario.name === 'compaction-recovery' ? await compactionWorkspaceOptions() : {}),
+          ...(fixedCwdLength === undefined ? {} : await fixedCwdLengthWorkspaceOptions(fixedCwdLength)),
           ...(scenario.manifest.workspace?.parent === 'outside-temp' ? { tempDirParent: outsideTempWorkspaceParent() } : {}),
           binScript: dshBin,
           sourceImport: 'tsx/esm',
@@ -1514,7 +1569,7 @@ describe('headless recorded-session snapshots', () => {
             })
           },
           inspect: async (cwd) => {
-            actualLogs = await persistedSessions(cwd)
+            actualLogs = await persistedSessions(cwd, task)
             if (scenario.name === 'empty-response-retry-current') {
               const events = parseSessionLog(actualLogs[0]!.content)
               expect(events.filter(event => event.type === 'assistant/attempt' || event.type === 'llm/retry'
@@ -1709,11 +1764,16 @@ describe('headless recorded-session snapshots', () => {
 
       expect(result.stdout).toBe(`${finalTextFromSession(fixtures[0] as string)}\n`)
       expect(result.stderr).toBe(expectedStderr)
-      expect(actualLogs, `${scenario.name}: persisted session count`).toHaveLength(fixtures.length)
+      if (scenario.manifest.sessionFormat?.coverage.includes('retired-tools')) {
+        // Removed tools can no longer create the child Sessions in their recordings.
+        expect(actualLogs.length).toBeLessThanOrEqual(fixtures.length)
+      } else {
+        expect(actualLogs, `${scenario.name}: persisted session count`).toHaveLength(fixtures.length)
+      }
       const writerFiles = (await readdir(scenario.dir)).filter(name => /^writer(?:\.[1-9]\d*)?\.expected\.jsonl$/u.test(name)).sort()
       if (mode === 'replay') {
         expect(writerFiles, 'native writer oracle inventory').toEqual(scenario.manifest.sessionFormat === undefined
-          ? [] : fixtures.map((_, index) => writerSnapshotName(index)).sort())
+          ? [] : actualLogs.map((_, index) => writerSnapshotName(index)).sort())
       }
       let expected = retainedToolInput === undefined ? fixtures : await fixtureSessions(scenario)
       if (retainedToolInput !== undefined) {
@@ -1721,7 +1781,7 @@ describe('headless recorded-session snapshots', () => {
       }
       if (scenario.manifest.sessionFormat !== undefined) {
         if (mode === 'refresh') await writeSessionFixtures(scenario, actualLogs, fixtures, actualContext)
-        expected = await Promise.all(fixtures.map((_, index) => readFile(join(scenario.dir, writerSnapshotName(index)), 'utf8')))
+        expected = await Promise.all(actualLogs.map((_, index) => readFile(join(scenario.dir, writerSnapshotName(index)), 'utf8')))
         for (const [index, content] of expected.entries()) {
           expect(sessionHeaderVersion(content, writerSnapshotName(index))).toBeLessThanOrEqual(SESSION_FORMAT_VERSION)
         }
@@ -1736,6 +1796,7 @@ describe('headless recorded-session snapshots', () => {
             actualRecords,
             expectedSnapshots[index] as string,
             sessionHeaderVersion(expected[index] as string, 'session-reference-spill fixture'),
+            SPILL_SOURCE_ID,
           )
           : records(expectedSnapshots[index] as string)
         expect(actualRecords, `${scenario.name}: session ${index}`).toEqual(expectedRecords)

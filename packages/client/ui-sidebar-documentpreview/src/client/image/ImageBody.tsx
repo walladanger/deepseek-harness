@@ -1,6 +1,6 @@
 /** Complete image bytes rendered in a shared zoom viewport. */
 import type { ContextMenuTriggerProps } from '@deepseek-ai/dsh-client-ui-context-menu/client'
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type SyntheticEvent } from 'react'
 import { DraggableImage } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { bindImagePan } from './pan.ts'
 import type { PropsLocale, PropsStore } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -116,14 +116,13 @@ export function ImageBody(props: ImageBodyProps): ReactNode {
     onPreference={setPreference}
     labels={labels}
     signal={tab.signal}
-    scrollportRef={props.scrollportRef}
     t={t}
   />
 }
 
 /** SVG stays in the browser's static image mode because its bytes only reach an img Blob URL. */
 function LoadedImage({
-  url, name, file, resourceAddress, preference, onPreference, labels, signal, scrollportRef, t, fileDrag, contextMenuProps,
+  url, name, file, resourceAddress, preference, onPreference, labels, signal, t, fileDrag, contextMenuProps,
 }: {
   readonly contextMenuProps: ContextMenuTriggerProps
   readonly fileDrag: ImageBodyInjected['fileDrag']
@@ -135,7 +134,6 @@ function LoadedImage({
   readonly onPreference: (preference: ZoomPreference) => void
   readonly labels: ZoomLabels
   readonly signal: AbortSignal
-  readonly scrollportRef: ImageBodyProps['scrollportRef']
   readonly t: ImageBodyProps['t']
 }): ReactNode {
   const releasePan = useRef<() => void>(undefined)
@@ -145,13 +143,17 @@ function LoadedImage({
   }, [])
   const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [width, setWidth] = useState<number>()
+  const handleLoad = useCallback((event: SyntheticEvent<HTMLImageElement>): void => {
+    setWidth(event.currentTarget.naturalWidth)
+    setState('ready')
+  }, [])
+  const handleError = useCallback((): void => { setState('failed') }, [])
   return <ZoomViewport
     preference={preference}
     intrinsicWidth={width}
     horizontalInset={24}
     labels={labels}
     signal={signal}
-    scrollportRef={scrollportRef}
     onPreference={onPreference}
   >
     <div className={css.frame} data-image-preview>
@@ -171,8 +173,8 @@ function LoadedImage({
           name={name}
           original={file}
           referrerPolicy="no-referrer"
-          onLoad={(event) => { setWidth(event.currentTarget.naturalWidth); setState('ready') }}
-          onError={() => { setState('failed') }}
+          onLoad={handleLoad}
+          onError={handleError}
         />
       </div>
     </div>

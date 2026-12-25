@@ -86,9 +86,12 @@ class CdpClient {
   }
 }
 
-/** Own pending startup through cancellation; tree assertions do not measure Worker cold-start latency. */
+/**
+ * Own pending startup through cancellation; tree assertions do not measure Worker cold-start latency. Stall profiling
+ * stays off because a running V8 CPU profiler discards the coverage counts of code compiled before it started.
+ */
 async function startTestInspector(options: InspectorOptions, test: TestContext): Promise<InspectorHandle> {
-  const pending = inspectorBridge.startInspector({ ...options, startupTimeoutMs: test.task.timeout })
+  const pending = inspectorBridge.startInspector({ profileStalls: false, ...options, startupTimeoutMs: test.task.timeout })
   test.onTestFinished(async () => {
     // Failed starts terminate their Worker before rejecting.
     const [started] = await Promise.allSettled([pending])
@@ -205,7 +208,7 @@ describe('Cordis tree inspection', () => {
   it('marks snapshots truncated when a Context ancestry exceeds the traversal limit', async () => {
     const root = new Context()
     let context = root
-    for (let depth = 0; depth < 102; depth++) context = context.isolate(`depth-${String(depth)}`)
+    for (let depth = 0; depth < 102; depth++) context = context.isolate(`depth_${String(depth)}`)
     const fiber = context.plugin({ name: 'deep-child', apply() {} })
     await fiber.await()
     const collector = new CordisTreeCollector(root, { maxNodes: 1_000, maxBytes: 1024 * 1024 })

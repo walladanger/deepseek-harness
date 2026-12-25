@@ -54,6 +54,20 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   }
 }
 
+declare module '@deepseek-ai/dsh-client-ui-sidebar-right/client' {
+  interface SidebarRightTabParamsMap {
+    /**
+     * Where the `files` page opens: the directory its tree expands to, marks,
+     * and scrolls into view, so a link to a folder lands on that folder.
+     * Omitted, the page shows its tree as the pane left it.
+     */
+    files: {
+      /** Absolute path of the directory to reveal, or one resolved against the Session's working directory. */
+      readonly path?: string
+    }
+  }
+}
+
 /** This package's copy namespace. */
 const NS = 'sidebarFiles'
 
@@ -61,7 +75,7 @@ const NS = 'sidebarFiles'
  * Required browser services: the tab registry, the keyed seat, the Remote
  * carrier and its namespace, and copy.
  */
-export const inject = ['slots', 'locale', 'sidebarRightTabs', 'sidebarRight', 'remote', 'remote.workspaceFiles']
+export const inject = ['slots', 'locale', 'sidebarRightTabs', 'sidebarRight', 'remote', 'remote:workspaceFiles']
 
 /**
  * Client plugin body: register the type, its shortcut, its dictionaries, the

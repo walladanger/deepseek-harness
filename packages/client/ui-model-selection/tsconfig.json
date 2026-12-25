@@ -12,6 +12,9 @@
       "path": "../../core/agent"
     },
     {
+      "path": "../../team/agent-team"
+    },
+    {
       "path": "../../util/text-search"
     },
     {
@@ -58,6 +61,9 @@
     },
     {
       "path": "../../api/session-controller/tsconfig.client.json"
+    },
+    {
+      "path": "../../api/settings-controller"
     },
     {
       "path": "../../util/values"

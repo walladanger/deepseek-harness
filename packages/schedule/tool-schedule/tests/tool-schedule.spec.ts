@@ -23,6 +23,7 @@ import type { ScheduleCatalogEntry, ScheduleRecord } from '@deepseek-ai/dsh-sche
 import * as ToolSchedule from '../src/index.ts'
 import { agentFor, boundTask, harness, mountToolSchedule, PromptRuntime, seedTasks } from './harness.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { registerTestAgent } from '@deepseek-ai/dsh-agent-loop-testkit'
 
 const TOOL_NAMES = ['schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view']
 const AUTHORIZATION = 'Only create or modify scheduled tasks at the user\'s explicit request; '
@@ -56,7 +57,7 @@ afterEach(async () => {
 
 async function setup(options: Parameters<typeof harness>[0] = {}, meta?: Parameters<typeof agentFor>[2]) {
   const test = await harness(options); tests.push(test)
-  const agent = agentFor(test.ctx, 'original', meta)
+  const agent = await agentFor(test.ctx, 'original', meta)
   const scope = await mountToolSchedule(test.ctx, agent)
   return { ...test, agent, scope }
 }
@@ -133,12 +134,13 @@ describe('Schedule model tools', () => {
     expect(test.ctx.tools.getAll(test.agent).map(schema => schema.name).sort()).toEqual(TOOL_NAMES)
     const parallel = (name: string, args: Record<string, unknown>) => test.ctx.tools.get(name, test.agent)?.isConcurrencySafe?.(args)
     expect(parallel('schedule_list', {})).toBe(true)
+    expect(TOOL_NAMES.map(name => test.ctx.tools.get(name, test.agent)?.host)).toEqual(TOOL_NAMES.map(() => 'independent'))
     expect(parallel('schedule_view', { id: 'task' })).toBe(true)
     for (const name of ['schedule_create', 'schedule_edit']) {
       expect(test.ctx.tools.get(name, test.agent)).toBeDefined()
       expect(test.ctx.tools.get(name, test.agent)).not.toHaveProperty('isConcurrencySafe')
     }
-    const unrelated = agentFor(test.ctx, 'unrelated')
+    const unrelated = await agentFor(test.ctx, 'unrelated')
     for (const name of TOOL_NAMES) {
       expect(test.ctx.tools.get(name)).toBeUndefined()
       expect(test.ctx.tools.get(name, unrelated)).toBeUndefined()
@@ -154,7 +156,7 @@ describe('Schedule model tools', () => {
     await test.fiber.dispose()
     for (const name of TOOL_NAMES) expect(test.ctx.tools.get(name, test.agent)).toBeUndefined()
     expect(renderPrompt(await test.ctx.systemPrompt.assemble({ scope: test.agent }))).not.toContain(AUTHORIZATION)
-    const later = agentFor(test.ctx, 'later')
+    const later = await agentFor(test.ctx, 'later')
     await mountToolSchedule(test.ctx, later)
     expect(test.ctx.tools.getAll(later)).toEqual([])
     expect(renderPrompt(await test.ctx.systemPrompt.assemble({ scope: later }))).not.toContain(AUTHORIZATION)
@@ -199,7 +201,7 @@ describe('Schedule model tools', () => {
     { allow: ['schedule_list', 'schedule_view'] },
   ])('shows the shared guidance while a scope allows schedule_create or schedule_edit: $allow', async ({ allow }) => {
     const test = await setup()
-    const agent = agentFor(test.ctx, 'restricted')
+    const agent = await agentFor(test.ctx, 'restricted')
     const scope = createScope(test.ctx, agent, { parent: test.agent })
     try {
       const restriction = await scope.ctx.plugin(Object.assign((ctx: Context) => { ctx.tools.restrict({ allow }) },
@@ -232,8 +234,8 @@ describe('Schedule model tools', () => {
 
   it('refuses every call from a registered delegated child whose scope mounts the tools', async () => {
     const test = await harness(); tests.push(test)
-    const child = agentFor(test.ctx, 'delegated-child', { delegationDepth: 1 })
-    await test.ctx.agents.register(child)
+    const child = await agentFor(test.ctx, 'delegated-child', { delegationDepth: 1 })
+    await registerTestAgent(test.ctx, child)
     await mountToolSchedule(test.ctx, child)
     for (const [name, args] of CALLS) {
       const result = await executeToolFixture(test.ctx, {
@@ -247,8 +249,8 @@ describe('Schedule model tools', () => {
 
   it('fails with the coded depth error when the caller carries an invalid runtime delegation depth', async () => {
     const test = await harness(); tests.push(test)
-    const caller = { ...agentFor(test.ctx, 'invalid-depth'), options: { subagentDepth: -1 } }
-    await test.ctx.agents.register(caller)
+    const caller = { ...await agentFor(test.ctx, 'invalid-depth'), options: { subagentDepth: -1 } }
+    await registerTestAgent(test.ctx, caller)
     await mountToolSchedule(test.ctx, caller)
     for (const [name, args] of CALLS) {
       const result = await executeToolFixture(test.ctx, {
@@ -357,7 +359,7 @@ describe('Schedule model tools', () => {
     const test = await setupWithPreset()
     const task = await createTask(test, { target: 'new_once' })
     if (task.target.kind !== 'new_once') throw new Error('expected a reserved Session target')
-    const editor = agentFor(test.ctx, 'editor', { cwd: '/other' })
+    const editor = await agentFor(test.ctx, 'editor', { cwd: '/other' })
     await mountToolSchedule(test.ctx, editor)
     test.composedPreset.mockReturnValue('editor-preset')
     const renamed = await execute(test, 'schedule_edit', { id: task.id, action: 'update', title: 'Renamed' }, editor)

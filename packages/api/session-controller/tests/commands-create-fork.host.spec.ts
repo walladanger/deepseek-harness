@@ -1,10 +1,13 @@
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
+import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import type { Agent, AgentHandle, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore, { type SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import type { Workspace, WorkspaceId } from '@deepseek-ai/dsh-workspace'
@@ -16,7 +19,7 @@ import {
   type ApiSessionCreateRequest,
 } from '../src/agent.ts'
 import { SessionCommandController } from '../src/commands.ts'
-import { installSessionReadTestServices, testSessionPersistence } from './test-remote.ts'
+import { createServiceBackedSession, installSessionReadTestServices, testSessionPersistence } from './test-remote.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
 async function expectFailure(operation: Promise<unknown>, code: string): Promise<void> {
@@ -39,9 +42,9 @@ function controllerAgents(
 
 /** A creation outcome that publishes `sessionId` in `cwd` as a stand-in Agent. */
 function publishedSession(ctx: Context, sessionId: SessionId) {
-  return (request: ApiSessionCreateRequest): Promise<ApiSessionCreated> => {
-    const session = ctx.sessions.create(sessionId, { meta: { cwd: request.cwd } })
-    return Promise.resolve({ agent: { id: session.id, session, status: 'idle', ctx } as Agent, agentPreset: undefined })
+  return async (request: ApiSessionCreateRequest): Promise<ApiSessionCreated> => {
+    const session = await createLiveSession(ctx, { id: sessionId, meta: { cwd: request.cwd } })
+    return { agent: { id: session.id, session, status: 'idle', ctx } as Agent, agentPreset: undefined }
   }
 }
 
@@ -49,6 +52,7 @@ async function baseContext(): Promise<Context> {
   const ctx = new Context()
   await ctx.plugin(TypertRegistry)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
   await installSessionReadTestServices(ctx)
@@ -160,14 +164,14 @@ describe('Session creation failures', () => {
 
 })
 
-function completedSession(
+async function completedSession(
   ctx: Context,
   id: string,
   cwd?: string,
   lineage: { parentSession?: SessionId; origin?: 'subagent' } = {},
-) {
-  const session = ctx.sessions.create(brandString<SessionId>(id), {
-    meta: { ...(cwd === undefined ? {} : { cwd }), ...lineage },
+): Promise<Session> {
+  const session = await createServiceBackedSession(ctx, brandString<SessionId>(id), {
+    ...(cwd === undefined ? {} : { cwd }), ...lineage,
   })
   session.append('turn/start', { turn: 1 })
   session.append('user/message', createUserMessage({
@@ -177,11 +181,20 @@ function completedSession(
   return session
 }
 
-function resolvedHandle(ctx: Context, sessionId: SessionId): AgentHandle {
-  return {
-    agent: { id: sessionId, status: 'idle', ctx } as Agent,
-    dispose: () => Promise.resolve(),
-  }
+function captureForks(ctx: Context): SessionHeader[] {
+  const headers: SessionHeader[] = []
+  ctx.agents.setFactory({
+    async start(ownerCtx, request) {
+      if (request.kind !== 'data') throw new Error('expected a forked Session')
+      const { data } = request
+      const { header } = data
+      headers.push(header)
+      await data.close()
+      const agent = { id: header.id, status: 'idle', ctx: ownerCtx } as Agent
+      return { agent, dispose: () => Promise.resolve() }
+    },
+  })
+  return headers
 }
 
 describe('Session fork failures', () => {
@@ -222,7 +235,7 @@ describe('Session fork failures', () => {
   it('rejects a Session with no completed turn', async () => {
     const ctx = await baseContext()
     ctx.provide('workspaceRegistry', { list: () => [] } as never)
-    const source = ctx.sessions.create(brandString<SessionId>('empty-source'))
+    const source = await createLiveSession(ctx, { id: brandString<SessionId>('empty-source') })
     const controller = new SessionCommandController(ctx, controllerAgents(ctx), '/default')
 
     await expectFailure(controller.fork({ sessionId: source.id }), 'session/fork-unavailable')
@@ -238,7 +251,7 @@ describe('Session fork failures', () => {
     lineage.provide('workspaceRegistry', { list: () => [] } as never)
     vi.spyOn(lineage.sessionQuery, 'traceSession')
       .mockRejectedValue(new Error('lineage unavailable'))
-    const child = completedSession(lineage, 'subagent-source', '/workspace', {
+    const child = await completedSession(lineage, 'subagent-source', '/workspace', {
       parentSession: brandString<SessionId>('parent'),
       origin: 'subagent',
     })
@@ -248,51 +261,104 @@ describe('Session fork failures', () => {
 
     const creation = await baseContext()
     creation.provide('workspaceRegistry', { list: () => [] } as never)
-    const source = completedSession(creation, 'creation-source', '/workspace')
-    vi.spyOn(creation.agents, 'create').mockRejectedValue(new Error('factory failed'))
+    const source = await completedSession(creation, 'creation-source', '/workspace')
+    const stored = vi.spyOn(creation.sessionData, 'create')
+    vi.spyOn(creation.agents, 'createFromData').mockImplementation(async (data) => {
+      await data.close()
+      throw new Error('factory failed')
+    })
     const creationController = new SessionCommandController(creation, controllerAgents(creation), '/default')
-    await expectFailure(creationController.fork({ sessionId: source.id }), 'gateway/internal')
+    await expect(creationController.fork({ sessionId: source.id })).rejects.toMatchObject({
+      code: 'gateway/internal', message: 'failed to fork session "creation-source": Error: factory failed',
+    })
+    expect(stored).toHaveBeenCalledOnce()
     await creation.fiber.dispose()
+  })
+
+  it('cancels a pending fork on controller disposal before handing data to the Agent registry', async () => {
+    const ctx = await baseContext()
+    ctx.provide('workspaceRegistry', { list: () => [] } as never)
+    const source = await completedSession(ctx, 'fork-source')
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    ctx.provide('sessionPersistence', testSessionPersistence(ctx, {
+      create: async () => {
+        entered.resolve(undefined)
+        await release.promise
+        throw new Error('storage cancelled')
+      },
+    }) as never)
+    const create = vi.spyOn(ctx.agents, 'createFromData')
+    let ownerCtx = ctx
+    const owner = await ctx.plugin(Object.assign((inner: Context) => { ownerCtx = inner }, {
+      inject: ['agents', 'sessionQuery', 'workspaceRegistry'],
+    }))
+    const controller = new SessionCommandController(ownerCtx, controllerAgents(ctx), '/default')
+    const starting = controller.fork({ sessionId: source.id })
+    try {
+      await Promise.race([entered.promise, starting])
+      const rejected = expectFailure(starting, 'gateway/internal')
+      await owner.dispose()
+      await rejected
+      expect(create).not.toHaveBeenCalled()
+    } finally {
+      release.resolve(undefined)
+      await Promise.allSettled([starting])
+      await ctx.fiber.dispose()
+    }
   })
 
   it('omits absent cwd and preset metadata before reporting Workspace attachment failure', async () => {
     const ctx = await baseContext()
-    const source = completedSession(ctx, 'workspace-source')
+    const source = await completedSession(ctx, 'workspace-source')
     const workspace = {
       id: 'workspace-1' as WorkspaceId,
       sessionIds: [source.id],
       attachSession: () => Promise.reject(new Error('workspace write failed')),
     } as unknown as Workspace
     ctx.provide('workspaceRegistry', { list: () => [workspace] } as never)
-    const create = vi.spyOn(ctx.agents, 'create').mockImplementation(
-      (options: CreateAgentOptions) => Promise.resolve(resolvedHandle(ctx, options.sessionId)),
-    )
+    const headers = captureForks(ctx)
     const controller = new SessionCommandController(ctx, controllerAgents(ctx), '/default')
 
     await expectFailure(controller.fork({ sessionId: source.id }), 'session/workspace-attach-failed')
-    const options = create.mock.calls[0]?.[0]
-    if (options === undefined) throw new Error('Agent creation was not attempted')
-    expect(options.meta).not.toHaveProperty('cwd')
-    expect(options.meta).not.toHaveProperty('agentPreset')
+    expect(headers).toHaveLength(1)
+    expect(headers[0]).not.toHaveProperty('cwd')
+    expect(headers[0]).not.toHaveProperty('agentPreset')
+    await ctx.fiber.dispose()
+  })
+
+  it('reports a preset the source records but the roster no longer declares with its own code, before storing a child', async () => {
+    const ctx = await baseContext()
+    ctx.provide('workspaceRegistry', { list: () => [] } as never)
+    const source = await completedSession(ctx, 'stale-preset-source', '/workspace')
+    const refusal = new RemoteError('agent-preset/not-found', 'Unknown agent preset: retired', {
+      agentPreset: 'retired', available: ['standard'],
+    })
+    // The child is stored by the persistence-less `sessionData` service here, so its creation is the observable.
+    const stored = vi.spyOn(ctx.sessionData, 'create')
+    const create = vi.spyOn(ctx.agents, 'createFromData')
+    const controller = new SessionCommandController(ctx, controllerAgents(ctx, {
+      composeAgent: () => Promise.reject(refusal),
+    }), '/default')
+
+    await expect(controller.fork({ sessionId: source.id })).rejects.toBe(refusal)
+    expect(stored).not.toHaveBeenCalled()
+    expect(create).not.toHaveBeenCalled()
     await ctx.fiber.dispose()
   })
 
   it('carries the composed Agent preset into the child metadata', async () => {
     const ctx = await baseContext()
     ctx.provide('workspaceRegistry', { list: () => [] } as never)
-    const source = completedSession(ctx, 'preset-source', '/workspace')
-    const create = vi.spyOn(ctx.agents, 'create').mockImplementation(
-      (options: CreateAgentOptions) => Promise.resolve(resolvedHandle(ctx, options.sessionId)),
-    )
+    const source = await completedSession(ctx, 'preset-source', '/workspace')
+    const headers = captureForks(ctx)
     const controller = new SessionCommandController(ctx, controllerAgents(ctx, {
       composeAgent: () => Promise.resolve({ agentPreset: 'minimal', setup: () => {} }),
     }), '/default')
 
     const forked = await controller.fork({ sessionId: source.id })
     expect(forked.sessionId).toMatch(/^session-/)
-    const options = create.mock.calls[0]?.[0]
-    if (options === undefined) throw new Error('Agent creation was not attempted')
-    expect(options.meta?.agentPreset).toBe('minimal')
+    expect(headers).toMatchObject([{ id: forked.sessionId, agentPreset: 'minimal' }])
     await ctx.fiber.dispose()
   })
 })

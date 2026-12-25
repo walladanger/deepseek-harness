@@ -10,8 +10,7 @@
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { ContentBlock, MessageId } from '@deepseek-ai/dsh-llm'
-import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
-import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 
 /** Current concurrency capacity of one subagent tree; observing it reserves no slots. */
 export interface SubagentCapacity {
@@ -141,7 +140,6 @@ export interface SubagentCapabilities {
   readonly agentOptions: boolean
   /** Supports selecting a preset independently of the parent's composition. */
   readonly agentPreset: boolean
-  readonly outputSchema: boolean
   readonly depthLimit: boolean
 }
 
@@ -150,7 +148,11 @@ export interface SubagentCapabilities {
  * shares these task options and defines its own label and cancellation policy.
  */
 export interface SubagentStartRequest {
-  /** Initial child directory; relative paths resolve against the parent's current directory. Omitted inherits that directory at start. */
+  /**
+   * Initial child directory; relative paths resolve against the parent's current directory. Omitted inherits that
+   * directory at start. A local child that starts on its parent's execution host starts in its parent's directory:
+   * a `cwd` whose normalized path differs from that directory fails the start with `EXEC_HOST_CWD_UNSUPPORTED`.
+   */
   readonly cwd?: string
   /**
    * Independent preset id; omission joins the parent's current generation.
@@ -184,12 +186,6 @@ export interface SubagentStartRequest {
    */
   readonly agentOptions?: AgentOptions
   /**
-   * Object-rooted JSON Schema within `assertObjectJsonSchema`'s enforced subset. Start rejects
-   * unsupported schemas or providers without the capability. Data must be plain host-realm JSON;
-   * a successful child returns the matching value as {@link SubagentResult.structured}.
-   */
-  readonly outputSchema?: ObjectJsonSchema
-  /**
    * Optional absolute delegation-depth cap for the child being started: its
    * computed depth must be less than or equal to this non-negative safe
    * integer. Requires {@link SubagentCapabilities.depthLimit}; rejected at
@@ -202,43 +198,6 @@ export interface SubagentStartRequest {
 export interface ResolvedSubagentStartRequest extends SubagentStartRequest {
   /** Absolute child directory captured from the parent or explicit request. */
   readonly cwd: string
-}
-
-/**
- * What the continuation manager asks a provider for while materializing one
- * continuable child's FIRST activation. The manager has already reserved the
- * durable child identity and owns every later operation, so this request
- * carries only what distinguishes a fresh child from one seeded with parent
- * history.
- */
-export interface ContinuableCreateRequest {
-  /** Absolute initial directory captured before provider preparation. */
-  readonly cwd: string
-  /** The reserved durable child session id, for provider diagnostics. */
-  readonly sessionId: SessionId
-  /** The delegating parent agent whose history a seeding provider reads. */
-  readonly parent: Agent
-  /**
-   * Caller cancellation, which owns preparation only until the manager accepts
-   * the initial prompt into the child's inbox.
-   */
-  readonly signal: AbortSignal
-}
-
-/**
- * A provider's detached contribution to one continuable child's creation. This
- * is DATA, never a capability: it carries no Agent, `AgentHandle`, prompt
- * delivery, result, disposal, or resume operation, because the continuation
- * manager owns the child's whole lifecycle after preparation.
- */
-export interface ContinuableCreateSpec {
-  /**
-   * Unmodified completed-turn prefix of the parent's log, contiguous from seq
-   * 0 with lossless JSON and balanced steps and turns; absent for a fresh child.
-   * The manager uses its length as the fork cut and stores the prefix as
-   * supplied, so a transformed prefix would diverge from the parent history.
-   */
-  readonly seed?: readonly SessionEvent[]
 }
 
 /**
@@ -275,19 +234,11 @@ export interface SubagentResult {
    */
   readonly output: readonly ContentBlock[]
   /**
-   * The structured result after a requested `outputSchema` was successfully
-   * satisfied. Requesting a schema does not guarantee presence: a provider can
-   * end with `stopReason: 'error'` when the child fails or finishes without a
-   * valid capture. The structured value is validated against the requested
-   * output schema by the provider; `unknown` here because the seam is
-   * schema-agnostic.
-   */
-  readonly structured?: unknown
-  /**
-   * Provider-authored, non-assistant failure detail for a non-`completed`
-   * result. Providers keep this text free of tool inputs, file contents,
-   * environment values, credentials, and raw protocol payloads, and limit it
-   * to 4096 UTF-8 bytes. Consumers present it separately from {@link output}.
+   * Provider-authored, non-assistant detail about why a non-`completed`
+   * result ended, such as a failure or a user stop. Providers keep this text
+   * free of tool inputs, file contents, environment values, credentials, and
+   * raw protocol payloads, and limit it to 4096 UTF-8 bytes. Consumers present
+   * it separately from {@link output}.
    */
   readonly diagnostic?: string
   /** Why the run ended. A non-`completed` reason means `output` may be partial. */
@@ -333,9 +284,10 @@ export interface SubagentProvider {
   /** The start-time features this provider supports (see {@link SubagentCapabilities}). */
   readonly capabilities: SubagentCapabilities
   /**
-   * Whether the child sees the parent's completed-turn prefix. This is descriptive, not a
-   * service-validated start capability: the model-facing tool derives truthful wording from it.
-   * It says nothing about tool registration, injected services, or authority inheritance.
+   * Whether the child starts with the parent's completed turns. The subagent manager forks a
+   * {@link SubagentProvider.continuable} provider's child there; a `start()` provider that sets
+   * it gives its child the same history. The model-facing tool derives its wording from it. It
+   * says nothing about tool registration, injected services, or authority inheritance.
    */
   readonly inheritsParentContext: boolean
   /**
@@ -346,6 +298,15 @@ export interface SubagentProvider {
    */
   readonly agentRouteDefaults?: Readonly<{ provider: string; model: string }>
   /**
+   * Run children as local continuable Agents. The continuation manager owns identity
+   * reservation, history selection from {@link SubagentProvider.inheritsParentContext},
+   * composition, Agent creation, prompt delivery, cold resume, ownership, and disposal, so the
+   * provider never sees the child's Agent, handle, turns, or teardown, and its `start` is not
+   * called. Without this declaration the provider executes through `start` and its children do
+   * not accept subsequent messages.
+   */
+  readonly continuable?: true
+  /**
    * Establish one external execution and return its owned handle.
    * The service has already validated that every requested start-time
    * capability is supported. Before fulfillment, the provider owns setup and
@@ -355,19 +316,4 @@ export interface SubagentProvider {
    * result settlement, and disposal remain independent for each run.
    */
   start?(request: ResolvedSubagentStartRequest): Promise<SubagentRun>
-  /**
-   * OPTIONAL (continuable-creation capability): contribute the detached
-   * creation inputs that distinguish this provider's continuable children —
-   * only whether the child session is seeded with parent history. Method
-   * presence selects local activation execution. Providers without it execute
-   * through start and do not accept subsequent messages.
-   *
-   * This is the provider's ONLY participation in a continuable child. The
-   * continuation manager owns identity reservation, composition, Agent
-   * creation, prompt delivery, cold resume, ownership, and disposal, so a
-   * provider never sees the child's Agent, handle, turns, or teardown.
-   * Distinct preparations may overlap; each follows its own signal and returns
-   * data belonging only to `request.sessionId`.
-   */
-  prepareContinuable?(request: ContinuableCreateRequest): Promise<ContinuableCreateSpec>
 }

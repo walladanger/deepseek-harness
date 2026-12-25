@@ -5,8 +5,10 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { createUserMessage, type ToolCallId } from '@deepseek-ai/dsh-llm'
-import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionStore, { type SessionId } from '@deepseek-ai/dsh-session'
+import type { GenerateOptions, StreamChunk, ToolUpdate } from '@deepseek-ai/dsh-llm'
+import { type SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
@@ -14,6 +16,7 @@ import { AgentToolRegistry, ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import { MockAdapter, textResponse, toolCallResponse } from './mock-adapter.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { liveConfig } from '../../../settings/settings/tests/live-config.ts'
 
 const contexts: Context[] = []
 afterEach(async () => {
@@ -25,12 +28,13 @@ async function harness(adapter: MockAdapter) {
   contexts.push(ctx)
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt, { personaPrefix: '', personaSuffix: '' })
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   ctx.llm.registerAdapter(['mock'], adapter)
   const agent = await ctx.agentLoop.create(brandString<SessionId>('tool-updates'), { provider: 'mock', model: 'model' })
   return { ctx, agent }
@@ -174,7 +178,8 @@ describe('step tool capture', () => {
     offers.register(conditional('Retry-dependent availability.'))
     ctx.on('agent/pre-step', (_input, next) => { admissions++; return next() })
     agent.model.select({ provider: 'mock', model: 'first' })
-    ctx.on('agent/request-error', async (_input, next) => {
+    ctx.on('agent/request-finish', async ({ reason }, next) => {
+      if (reason.kind !== 'error') return next()
       await next()
       // Changes made while the step retries take effect in the next step.
       offers.set(agent, ['conditional'])
@@ -270,5 +275,40 @@ describe('step tool capture', () => {
       ['kept', 'removed', 'replaced'], ['kept', 'replaced'],
     ])
     expect(ToolStep.capture(ctx.tools, agent).declarations.map(tool => tool.name).sort()).toEqual(['kept', 'replaced'])
+  })
+})
+
+describe('tool order changes', () => {
+  it.for<[ToolUpdate | undefined, string[]]>([
+    [undefined, ['gamma', 'alpha', 'beta']],
+    // A route that keeps its declarations for the request series receives the order the series started with.
+    ['addition-only', ['alpha', 'beta', 'gamma']],
+    ['in-history', ['alpha', 'beta', 'gamma']],
+  ])('logs a reordered list for a running Session and sends it where the route declares the complete list (%s)', async ([toolUpdate, sent]) => {
+    const adapter = new MockAdapter([textResponse('ok'), textResponse('ok')])
+    if (toolUpdate !== undefined) adapter.toolUpdate = toolUpdate
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    const prompt = await liveConfig(ctx, SystemPrompt, {})
+    await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolRegistry)
+    await ctx.plugin(AgentRegistry)
+    await ctx.plugin(AgentLoop, {})
+    ctx.llm.registerAdapter(['mock'], adapter)
+    for (const name of ['alpha', 'beta', 'gamma']) tool(ctx, name)
+    const agent = await ctx.agentLoop.create(brandString<SessionId>('tool-order'), { provider: 'mock', model: 'model' })
+
+    await send(agent, 'first')
+    await prompt.update({ toolOrder: ['gamma', '<unlisted-tools>'] })
+    await send(agent, 'second')
+
+    expect(headerEvents(agent).map(event => event.data.reason)).toEqual(['initial', 'change'])
+    expect(headerEvents(agent)[1]?.data.header.tools?.map(schema => schema.name)).toEqual(['gamma', 'alpha', 'beta'])
+    expect(developerEvents(agent)).toEqual([])
+    expect(adapter.requests.map(request => request.tools?.map(schema => schema.name))).toEqual([['alpha', 'beta', 'gamma'], sent])
   })
 })

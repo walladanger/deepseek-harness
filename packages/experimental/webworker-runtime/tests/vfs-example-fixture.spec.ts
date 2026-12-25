@@ -1,7 +1,9 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { describe, expect, it } from 'vitest'
-import { SESSION_FORMAT_VERSION, Session, type SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { Context } from '@deepseek-ai/cordis'
+import { describe, expect, it, onTestFinished } from 'vitest'
+import { SESSION_FORMAT_VERSION, type SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { MemorySessionDataService, replaySessionFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { scheduleDomain } from '@deepseek-ai/dsh-schedule'
 import { createSessionFormatCatalogWithChildren } from '@deepseek-ai/dsh-session-format-catalog'
 import {
@@ -13,6 +15,8 @@ import { projectionCacheDomainSpec } from '@deepseek-ai/dsh-session-projection-c
 import {
   buildVfsExampleFiles,
   VFS_EXAMPLE_OLDEST_MESSAGE,
+  VFS_EXAMPLE_QUOTES_PROMPT,
+  VFS_EXAMPLE_QUOTES_TITLE,
   VFS_EXAMPLE_ROOT,
   VFS_EXAMPLE_REASONING,
   VFS_EXAMPLE_SPACING_TITLE,
@@ -73,6 +77,7 @@ describe('WebWorker preview VFS example', () => {
     // released v3 predecessor that the packer upgrades at build time.
     const currentOnly = new Set<string>([
       VFS_EXAMPLE_SESSION_IDS.main, VFS_EXAMPLE_SESSION_IDS.spacing, VFS_EXAMPLE_SESSION_IDS.tables,
+      VFS_EXAMPLE_SESSION_IDS.quotes,
     ])
     const sessionIdOf = (path: string): string => path.split('/').at(-2) ?? ''
     const committedPath = (path: string): string => path.endsWith(`/${currentName}`) && !currentOnly.has(sessionIdOf(path))
@@ -161,7 +166,10 @@ describe('WebWorker preview VFS example', () => {
     }
   })
 
-  it('restores the main production log with paging and tool coverage', () => {
+  it('restores the main production log with paging and tool coverage', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
     const { meta, inheritedEventCount, events } = readSession(VFS_EXAMPLE_SESSION_IDS.main)
     expect(meta).toMatchObject({
       id: VFS_EXAMPLE_SESSION_IDS.main,
@@ -171,13 +179,13 @@ describe('WebWorker preview VFS example', () => {
     })
     expect(events.map(event => event.seq)).toEqual(events.map((_, index) => index))
     expect(events.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
-    expect(() => Session.fromRestore(
-      brandString<SessionId>(meta.id),
+    expect(() => replaySessionFixture(ctx, {
+      id: brandString<SessionId>(meta.id),
       events,
-      meta,
+      header: meta,
       inheritedEventCount,
-      'detached',
-    )).not.toThrow()
+      eventState: 'detached',
+    })).not.toThrow()
 
     const messages = events.filter(event =>
       (event.type === 'user/message' || event.type === 'assistant/message') && event.surfaceOp === 'append')
@@ -189,8 +197,24 @@ describe('WebWorker preview VFS example', () => {
 
     const tools = events.flatMap(event => event.type === 'tool/call' ? [event.data.name] : [])
     expect(new Set(tools)).toEqual(new Set([
-      'read', 'write', 'bash', 'glob', 'grep', 'web_search', 'todo_write', 'subagent', 'subagent_fork',
+      'read', 'write', 'bash', 'pwsh', 'glob', 'grep', 'web_search', 'todo_write', 'subagent', 'subagent_fork',
     ]))
+    // The shell samples: pwsh calls without a description, and foreground commands moved to background jobs.
+    const shellCalls = events.flatMap(event => event.type === 'tool/call' && /^preview-(pwsh|bash-promoted)/u.test(event.data.callId)
+      ? [{ id: event.data.callId, described: 'description' in (JSON.parse(event.data.arguments) as object) }] : [])
+    expect(shellCalls).toEqual([
+      { id: 'preview-pwsh', described: false }, { id: 'preview-pwsh-failed', described: false },
+      { id: 'preview-bash-promoted', described: true }, { id: 'preview-pwsh-promoted', described: false },
+    ])
+    const shellResults = events.flatMap(event => event.type === 'tool/result'
+      && shellCalls.some(call => call.id === event.data.message.toolCallId) ? [event.data] : [])
+    expect(shellResults.map(result => result.meta)).toEqual(shellResults.map(() => ({ cwd: '/dsh/workspace' })))
+    expect(shellResults.map(result => result.message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join(''))).toEqual([
+      'preview ready\n',
+      'preview failed\n[exit code: 3]',
+      '[still running after 1000ms; moved to background job bash-7]',
+      'watching\n[still running after 1000ms; moved to background job pwsh-8]',
+    ])
     expect(events.some(event => event.type === 'todo/write')).toBe(true)
     expect(events.some(event => event.type === 'tool/result' && event.data.message.isError === true)).toBe(true)
   })
@@ -217,7 +241,7 @@ describe('WebWorker preview VFS example', () => {
     }
   })
 
-  it('restores the table sample with wide tables at the column start and inside a list', () => {
+  it('restores the long, list-nested, short, and two-column table samples', () => {
     const { meta, events } = readSession(VFS_EXAMPLE_SESSION_IDS.tables)
     expect(meta).toMatchObject({ id: VFS_EXAMPLE_SESSION_IDS.tables, cwd: '/dsh/workspace', delegationDepth: 0 })
     expect(events.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
@@ -227,8 +251,19 @@ describe('WebWorker preview VFS example', () => {
     expect(body).toBe(VFS_EXAMPLE_TABLES_BODY)
     const columns = (line: string): number => line.trim().split('|').length - 2
     const separators = body.split('\n').filter(line => /^\s*\| ---/.test(line))
-    expect(separators.map(columns)).toEqual([7, 4, 2])
+    expect(separators.map(columns)).toEqual([5, 4, 4, 2])
     expect(separators[1]?.startsWith('   |')).toBe(true)
+  })
+
+  it('restores the quote sample with typed line breaks between quote groups', () => {
+    const { meta, events } = readSession(VFS_EXAMPLE_SESSION_IDS.quotes)
+    expect(meta).toMatchObject({ id: VFS_EXAMPLE_SESSION_IDS.quotes, cwd: '/dsh/workspace', delegationDepth: 0 })
+    expect(events.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    expect(events.some(event => event.type === 'session/title'
+      && event.data.title === VFS_EXAMPLE_QUOTES_TITLE)).toBe(true)
+    const prompt = events.filter(event => event.type === 'user/message').map(textOf)
+    expect(prompt).toEqual([VFS_EXAMPLE_QUOTES_PROMPT])
+    expect(prompt[0]!.match(/\n\n\n> /gu)).toHaveLength(2)
   })
 
   it('preserves the 28-turn history prefix and both child catalog identities', () => {
@@ -271,7 +306,10 @@ describe('WebWorker preview VFS example', () => {
     expect(textOf(tail)).toContain('fixture-authored demonstration data, not a live model run')
   })
 
-  it('restores one-shot and continuable child Sessions with durable descriptors', () => {
+  it('restores one-shot and continuable child Sessions with durable descriptors', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
     const expected = [
       [VFS_EXAMPLE_SESSION_IDS.oneShot, 'one-shot'],
       [VFS_EXAMPLE_SESSION_IDS.continuable, 'continuable'],
@@ -289,13 +327,13 @@ describe('WebWorker preview VFS example', () => {
       expect(events.map(event => event.seq)).toEqual(events.map((_, index) => index))
       expect(events.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
       expect(foldSubagentDescriptor(events.slice(inheritedEventCount))).toMatchObject({ mode })
-      expect(() => Session.fromRestore(
-        brandString<SessionId>(meta.id),
+      expect(() => replaySessionFixture(ctx, {
+        id: brandString<SessionId>(meta.id),
         events,
-        meta,
+        header: meta,
         inheritedEventCount,
-        'detached',
-      )).not.toThrow()
+        eventState: 'detached',
+      })).not.toThrow()
     }
   })
 })

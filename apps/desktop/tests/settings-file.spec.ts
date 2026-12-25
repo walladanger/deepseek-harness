@@ -188,7 +188,7 @@ it('reports a committed write when lock cleanup fails, without claiming rollback
   expect(JSON.parse(await readFile(file.path, 'utf8'))).toEqual({ version: '1', updates: { channel: 'stable' } })
 })
 
-it.each(['nightly', 'stable'])('accepts the same channel at the IPC and file boundaries: %s', async (channel) => {
+it.each(['nightly', 'stable', 'develop'])('accepts the same channel at the IPC and file boundaries: %s', async (channel) => {
   const { file } = await fixture(JSON.stringify({ version: '1', updates: { channel } }))
   expect(isDesktopUpdateChannel(channel)).toBe(true)
   expect(await file.read()).toMatchObject({ kind: 'ready', fields: { channel: { kind: 'valid', value: channel } } })
@@ -252,7 +252,7 @@ it('accepts the new channel and persists a warning after a real write with faile
     if (path === `${file.path}.lock`) throw new Error('injected lock removal failure')
     return original(path, options)
   })
-  await expect(settings.save('stable')).resolves.toBeUndefined()
+  await expect(settings.save('stable', true)).resolves.toBeUndefined()
   expect(JSON.parse(await readFile(file.path, 'utf8'))).toEqual({
     version: '1',
     updates: { channel: 'stable', channelUnlocked: true },
@@ -274,7 +274,7 @@ it.each([false, true])('leaves an uncertain write for explicit recovery, committ
     throw new Error('injected uncertain completion')
   })
   const read = vi.spyOn(DesktopSettingsFile.prototype, 'read')
-  await expect(settings.save('stable')).rejects.toMatchObject({ problem: { effect: 'unknown' } })
+  await expect(settings.save('stable', true)).rejects.toMatchObject({ problem: { effect: 'unknown' } })
   expect(write).toHaveBeenCalledTimes(1)
   expect(read).toHaveBeenCalledTimes(1)
   expect(JSON.parse(await readFile(file.path, 'utf8'))).toEqual({
@@ -286,5 +286,53 @@ it.each([false, true])('leaves an uncertain write for explicit recovery, committ
   await expect(fs.access(`${file.path}.lock`)).rejects.toMatchObject({ code: 'ENOENT' })
   expect(await settings.load()).toEqual({
     kind: 'ready', channel: committed ? 'stable' : 'nightly', unlocked: true, configVersion: '1',
+  })
+})
+
+
+it('discards historical unlock eligibility on any first versioned write', async () => {
+  const { file } = await fixture('{"updates":{"channel":"nightly","channelUnlocked":true,"allowTestAuthPopupWindow":"invalid"}}')
+  await file.initialize()
+  await file.saveUpdates({ allowTestAuthPopupWindow: false })
+  expect(JSON.parse(await readFile(file.path, 'utf8'))).toEqual({
+    version: '1', updates: { channel: 'stable', allowTestAuthPopupWindow: false },
+  })
+})
+
+it.each([{}, { version: '1' }])('persists a missing channel across package changes for %j', async (version) => {
+  const { root, file } = await fixture(JSON.stringify({ ...version, extra: 1, updates: { future: true } }))
+  await readDesktopSettings(root, 'develop')
+  const saved = await readFile(file.path, 'utf8')
+  expect(JSON.parse(saved)).toEqual({ version: '1', extra: 1, updates: { future: true, channel: 'develop' } })
+  await readDesktopSettings(root, 'stable')
+  expect(await readFile(file.path, 'utf8')).toBe(saved)
+  expect(await new DesktopUpdateSettings(root, 'stable').load()).toMatchObject({ channel: 'develop' })
+})
+
+it('honors a channel saved between the startup read and lock acquisition', async () => {
+  const { file } = await fixture('{"version":"1"}')
+  const before = await file.read()
+  await file.saveUpdates({ channel: 'nightly', channelUnlocked: true })
+  vi.spyOn(file, 'read').mockResolvedValueOnce(before)
+  await file.initialize('develop')
+  expect(await file.read()).toMatchObject({
+    kind: 'ready', document: { version: '1', updates: { channel: 'nightly', channelUnlocked: true } },
+  })
+})
+
+it('keeps preferences and the effective channel after a failed write and retries at startup', async () => {
+  const raw = '{"version":"1","linuxTrayEnabled":false,"updates":{"channelUnlocked":true}}'
+  const { root, file } = await fixture(raw)
+  vi.spyOn(atomic, 'writeFileAtomic').mockRejectedValueOnce(new Error('read-only'))
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  expect((await readDesktopSettings(root, 'develop')).linuxTrayEnabled).toBe(false)
+  expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(file.path), expect.any(Error))
+  expect(await readFile(file.path, 'utf8')).toBe(raw)
+  expect(await new DesktopUpdateSettings(root, 'develop').load()).toMatchObject({
+    kind: 'ready', channel: 'develop', unlocked: true,
+  })
+  await readDesktopSettings(root, 'develop')
+  expect(await file.read()).toMatchObject({
+    kind: 'ready', document: { version: '1', linuxTrayEnabled: false, updates: { channel: 'develop', channelUnlocked: true } },
   })
 })

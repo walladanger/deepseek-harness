@@ -13,10 +13,12 @@ export * from './errors.ts'
 export * from './api.ts'
 export * from './bot.ts'
 export * from './passive.ts'
+export * from './media-images.ts'
 export * from './prepare.ts'
 export * from './send.ts'
 export * from './ws.ts'
 export * from './decode.ts'
+export * from './forward.ts'
 export * from './stream.ts'
 
 export default QQBot

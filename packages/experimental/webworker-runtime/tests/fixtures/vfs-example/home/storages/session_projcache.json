@@ -17,7 +17,7 @@
         "rows": {
           "title": {
             "ver": 1,
-            "seq": 202,
+            "seq": 210,
             "val": "WebWorker Preview Showcase"
           }
         }
@@ -51,6 +51,22 @@
             "ver": 1,
             "seq": 6,
             "val": "Wide table sample"
+          }
+        }
+      },
+      "preview-quoted-message": {
+        "identity": {
+          "formatVersion": 4,
+          "createdAt": 1787472500000,
+          "cwd": "/dsh/workspace",
+          "isSeeded": false,
+          "inheritedEventCount": 0
+        },
+        "rows": {
+          "title": {
+            "ver": 1,
+            "seq": 6,
+            "val": "Quoted message sample"
           }
         }
       }

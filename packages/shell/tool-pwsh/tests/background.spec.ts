@@ -1,10 +1,12 @@
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { Session, type SessionId } from '@deepseek-ai/dsh-session'
+import { type SessionId } from '@deepseek-ai/dsh-session'
+import { createUnpublishedSession, MemorySessionDataService, registerTestAgent } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session/types'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { TOOL_ABORTED } from '@deepseek-ai/dsh-tools'
@@ -89,6 +91,7 @@ class FakePwsh extends ShellExecutor {
 async function setup() {
   const ctx = new Context()
   provideWorkingDirectoryFixture(ctx)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
@@ -213,8 +216,8 @@ describe('owned background output (pwsh)', () => {
     const owner: Agent = {
       id: ownerId,
       options: {},
-      session: Session.create(ownerId, undefined, {
-        version: SESSION_FORMAT_VERSION, id: ownerId, createdAt: 0, cwd: process.cwd(), isSeeded: false,
+      session: await createUnpublishedSession(ctx, {
+        id: ownerId, header: { version: SESSION_FORMAT_VERSION, id: ownerId, createdAt: 0, cwd: process.cwd(), isSeeded: false },
       }),
       model: unsupportedModel(),
       inbox: unsupportedInbox(),
@@ -222,13 +225,14 @@ describe('owned background output (pwsh)', () => {
       ctx,
       send: () => {},
       followup: () => {},
+      wake: () => {},
       steer: () => {},
       inject: () => {},
       cancel: () => {},
       runMaintenance: task => task(new AbortController().signal),
       whenIdle: () => Promise.resolve(),
     }
-    ctx.agents.register(owner)
+    registerTestAgent(ctx, owner)
     const scripted = observableProcess()
     pwsh.backgroundHandler = () => scripted.proc
     await executeToolFixture(ctx, {
@@ -464,8 +468,8 @@ describe('foreground commands as jobs (pwsh)', () => {
     const owner: Agent = {
       id: ownerId,
       options: {},
-      session: Session.create(ownerId, undefined, {
-        version: SESSION_FORMAT_VERSION, id: ownerId, createdAt: 0, cwd: process.cwd(), isSeeded: false,
+      session: await createUnpublishedSession(ctx, {
+        id: ownerId, header: { version: SESSION_FORMAT_VERSION, id: ownerId, createdAt: 0, cwd: process.cwd(), isSeeded: false },
       }),
       model: unsupportedModel(),
       inbox: unsupportedInbox(),
@@ -473,13 +477,14 @@ describe('foreground commands as jobs (pwsh)', () => {
       ctx,
       send: () => {},
       followup: () => {},
+      wake: () => {},
       steer: () => {},
       inject: () => {},
       cancel: () => {},
       runMaintenance: task => task(new AbortController().signal),
       whenIdle: () => Promise.resolve(),
     }
-    ctx.agents.register(owner)
+    registerTestAgent(ctx, owner)
     const scripted = runningExecution('')
     pwsh.backgroundHandler = () => scripted.proc
 
@@ -511,6 +516,7 @@ describe('foreground commands as jobs (pwsh)', () => {
     // and the call runs under the executor's deadline instead.
     const ctx = new Context()
     provideWorkingDirectoryFixture(ctx)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
@@ -551,6 +557,7 @@ describe('foreground commands as jobs (pwsh)', () => {
   it('keeps the kill deadline and the plain timeout parameter when keeping timed-out commands is off', async () => {
     const ctx = new Context()
     provideWorkingDirectoryFixture(ctx)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)

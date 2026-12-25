@@ -3,15 +3,24 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
+import AgentRegistry from '@deepseek-ai/dsh-agent'
 import FsLocal from '@deepseek-ai/dsh-fs-local'
 import { PtcRuntime, type PtcRunRequest, type PtcRunResult, type PtcRunSpec } from '@deepseek-ai/dsh-ptc-runtime'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { Session, type SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
-import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
+import { type SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import SystemPrompt, { renderContextSnapshot, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
+import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import {
+  checkpointRowsOf,
   createInboxStub,
+  createLiveSession,
+  MemorySessionDataService,
   mountAgentLoopTestDependencies,
   mountAgentLoopTestHarness,
+  registerScopedAgent,
   unsupportedInbox,
   unsupportedModel,
 } from '../src/index.ts'
@@ -85,7 +94,7 @@ describe('dsh-agent-loop-testkit', () => {
     await ctx.fiber.dispose()
   })
 
-  it('keeps an existing filesystem when enabling working directories', async () => {
+  it('keeps an existing filesystem when enabling working directories and their runtime context', async () => {
     const root = await mkdtemp(join(tmpdir(), 'testkit-filesystem-'))
     const ctx = new Context()
     try {
@@ -96,10 +105,44 @@ describe('dsh-agent-loop-testkit', () => {
 
       expect(ctx.fs.processPath(await ctx.fs.resolve('.'))).toBe(await realpath(root))
       await expect(ctx.workingDirectory.ensure(agent)).resolves.toBe(root)
+      expect(renderContextSnapshot(await ctx.systemPrompt.assemble({ agent, scope: agent })))
+        .toContain(`Current working directory: ${JSON.stringify(root)}.`)
     } finally {
       await ctx.fiber.dispose()
       await rm(root, { recursive: true, force: true })
     }
+  })
+
+  it('registers an Agent whose context is its own scope, and whose runtime methods do nothing', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(SystemPrompt, { personaPrefix: '' })
+    await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolRegistry)
+    await ctx.plugin(AgentRegistry)
+    const first = await registerScopedAgent(ctx, await createLiveSession(ctx, { id: brandString<SessionId>('scoped-first') }))
+    const second = await registerScopedAgent(ctx, await createLiveSession(ctx, { id: brandString<SessionId>('scoped-second') }), { model: 'fixture' })
+    expect(ctx.agents.get(first.id)).toBe(first)
+    expect(second.options).toEqual({ model: 'fixture' })
+    // Each Agent has a scope of its own, which a tool restriction requires.
+    expect(first.ctx).not.toBe(second.ctx)
+    const lift = first.ctx.tools.restrict({ deny: ['probe'] })
+    expect(() => ctx.tools.restrict({ deny: ['probe'] })).toThrow('requires a scoped context')
+    lift()
+
+    first.followup(message('followup'))
+    first.steer(message('steer'))
+    first.inject(message('inject'))
+    first.send(message('send'), 'next-step', false)
+    first.wake()
+    first.cancel({ kind: 'user' })
+    await expect(first.runMaintenance(signal => Promise.resolve(signal.aborted))).resolves.toBe(false)
+    await expect(first.whenIdle()).resolves.toBeUndefined()
+    expect(first.session.snapshotEvents()).toEqual([])
+
+    await ctx.fiber.dispose()
   })
 
   it('provides a mutable in-memory Inbox stub for structural Agent tests', () => {
@@ -149,14 +192,24 @@ describe('dsh-agent-loop-testkit', () => {
 
     expect(inserted).toEqual([turn.id, step.id])
     expect(() => { agent.inbox.append('next-step', turn) }).toThrow(`message "${turn.id}" is already pending`)
-    const invalid = Session.create(brandString<SessionId>('invalid-persisted-inbox'), [{
-      type: 'agent/inbox/spliced',
-      seq: SessionSeq(0),
-      time: 1,
-      data: { target: 'next-turn', start: 99, inserted: [] },
-    }])
-    expect(() => ctx.sessionProjections.checkpoint(invalid).inbox?.val)
-      .toThrow(/invalid persisted inbox splice/)
+    // The mounted provider folds the inbox state of every data it created, so a bad stored splice fails the read loud.
+    const invalid = await ctx.sessionData.create(brandString<SessionId>('invalid-persisted-inbox'), {}, {
+      seed: [{
+        type: 'agent/inbox/spliced',
+        seq: SessionSeq(0),
+        time: 1,
+        data: { target: 'next-turn', start: 99, inserted: [] },
+      }],
+    })
+    try {
+      // The unit stops at the invalid splice: the read carries the rejection and the row stays at the empty prefix.
+      expect(ctx.sessionProjections.getProjections(invalid.readonlyView(), ['inbox']).error).toEqual(expect.objectContaining({
+        message: expect.stringMatching(/invalid persisted inbox splice/) as string,
+      }))
+      expect(checkpointRowsOf(ctx, invalid).inbox).toMatchObject({ seq: -1 })
+    } finally {
+      await invalid.close()
+    }
     expect(harness.claim(agent, 'next-turn', 3)).toEqual([step, turn])
     expect(claimed).toEqual([
       { id: step.id, turn: 3 },

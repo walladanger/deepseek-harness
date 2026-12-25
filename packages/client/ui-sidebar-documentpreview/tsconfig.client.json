@@ -37,6 +37,9 @@
       "path": "../store"
     },
     {
+      "path": "../ui-code-viewer"
+    },
+    {
       "path": "../ui-dockkit"
     },
     {

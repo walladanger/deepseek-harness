@@ -45,6 +45,7 @@ import { h, normalize, type ButtonEvent, type Element } from '@deepseek-ai/sator
 import type { ChatRef, InboundMessage, Session, UserRef } from '@deepseek-ai/cordis-plugin-im-core'
 import { chatId, type ChatKind } from './api.ts'
 import type { GatewayDispatch, QQBot } from './bot.ts'
+import { buildForwardChildren, buildForwardElement, parseForwardDump, splitForwardContent, type ParsedForward } from './forward.ts'
 
 /** A decoded JSON object of an event body. */
 type Dict = Record<string, unknown>
@@ -180,14 +181,14 @@ function messageSession(
   const id = nonEmpty(payload.id)
   const chat = chatType === 'group' ? groupChatOf(payload) : directChatOf(payload)
   if (!id || !chat) return []
-  const decoded = decodeContent(payload, [bot.selfId, bot.unionOpenid])
+  const scene = isDict(payload.message_scene) ? parseSceneExt(payload.message_scene.ext) : {}
+  const msgIdx = nonEmpty(scene.msg_idx)
+  const decoded = decodeContent(payload, [bot.selfId, bot.unionOpenid], id, msgIdx)
   const time = decodeTimestamp(payload.timestamp, now)
   const referrer: QQReferrer = { msg_id: id, receivedAt: now, chatType, chatId: chat.id }
   const eventId = nonEmpty(frame.id)
   if (eventId) referrer.event_id = eventId
 
-  const scene = isDict(payload.message_scene) ? parseSceneExt(payload.message_scene.ext) : {}
-  const msgIdx = nonEmpty(scene.msg_idx)
   const message: InboundMessage = {
     id,
     ...msgIdx && msgIdx !== id ? { aliases: [msgIdx] } : {},
@@ -269,27 +270,53 @@ interface DecodedContent {
  *
  * @param payload - event body.
  * @param selfIds - every id that names the bot (account id and openid); empty entries are ignored.
+ * @param messageId - platform message id, used as fallback id for a `<forward>` decoded from `content`.
+ * @param msgIdx - `message_scene.ext.msg_idx`, preferred as `<forward>` id when present.
  * @returns the normalized `<message>` plus the mention flags read from the text.
  */
-function decodeContent(payload: Dict, selfIds: readonly string[]): DecodedContent {
-  const decoded = decodeInline(nonEmpty(payload.content) ?? '', selfIds)
+function decodeContent(
+  payload: Dict,
+  selfIds: readonly string[],
+  messageId: string,
+  msgIdx: string | undefined,
+): DecodedContent {
+  const rawContent = nonEmpty(payload.content) ?? ''
+  const split = splitForwardContent(rawContent)
+  const decoded = decodeInline(split ? split.prefix : rawContent, selfIds)
   const nodes: Element[] = [...decoded.nodes]
+  const forwardInline = (source: string) => decodeInline(source, []).nodes
+
+  const forwardElements = arrayOf(payload.msg_elements)
+    .filter((item): item is Dict => isDict(item) && numberOr(item.message_type) === 102)
+  let skipFirstForwardElement = false
+  if (split) {
+    const firstId = nonEmpty(forwardElements[0]?.msg_idx)
+    nodes.push(buildForwardElement(firstId ?? msgIdx ?? messageId, split.forward, forwardInline))
+    skipFirstForwardElement = forwardElements.length > 0 && !nonEmpty(forwardElements[0]?.content)
+  }
+
   for (const attachment of arrayOf(payload.attachments)) {
     const element = decodeAttachment(attachment)
     if (element) nodes.push(element)
   }
-  // 聊天记录 (merged records) has no send-side equivalent, so it stays an identity reference.
-  for (const item of arrayOf(payload.msg_elements)) {
-    if (!isDict(item) || numberOr(item.message_type) !== 102) continue
-    const forwardId = nonEmpty(item.msg_idx)
-    if (forwardId) nodes.push(h('forward', { id: forwardId }))
+  // 聊天记录 (merged records): decode inline dump content when carried, else keep the identity reference.
+  for (const [index, item] of forwardElements.entries()) {
+    if (index === 0 && skipFirstForwardElement) continue
+    const itemMsgIdx = nonEmpty(item.msg_idx)
+    const itemContent = nonEmpty(item.content)
+    const parsed = itemContent ? parseForwardDump(itemContent, { allowTitleless: true }) : undefined
+    if (parsed) {
+      nodes.push(buildForwardElement(itemMsgIdx ?? msgIdx ?? messageId, parsed, forwardInline))
+    } else if (itemMsgIdx) {
+      nodes.push(h('forward', { id: itemMsgIdx }))
+    }
   }
   const ark = payload.ark_data
   if (isDict(ark)) {
  // A structured card is a platform-only kind; keep the payload and, when the platform did not already flatten
  // it into `content`, its prompt as the readable text.
     const raw = h('raw', { platform: 'qq', type: 'ark', data: ark })
-    if (!decoded.text) raw.children.push(h.text(nonEmpty(ark.prompt) ?? nonEmpty(ark.ark_name) ?? '[卡片消息]'))
+    if (!decoded.text && !split) raw.children.push(h.text(nonEmpty(ark.prompt) ?? nonEmpty(ark.ark_name) ?? '[卡片消息]'))
     nodes.push(raw)
   }
   let content = normalize(nodes)
@@ -428,8 +455,35 @@ function decodeQuote(payload: Dict): InboundMessage['quote'] | undefined {
   const sender = quoted ? decodeUser(quoted.author) : undefined
   if (sender?.id) quote.sender = sender
   const text = quoted ? nonEmpty(quoted.content) : undefined
-  if (text) quote.content = normalize(h.text(text))
+  if (text) {
+    const parsed = parseForwardDump(text, { allowTitleless: true })
+    if (parsed) {
+      const forwardInline = (source: string) => decodeInline(source, []).nodes
+      const bundle = quotedForwardBundle(parsed)
+      quote.content = bundle
+        ? normalize(buildForwardElement(id, bundle, forwardInline))
+        : normalize(buildForwardChildren(parsed, forwardInline))
+    } else {
+      quote.content = normalize(h.text(text))
+    }
+  }
   return quote
+}
+
+/**
+ * Tell a quoted merged-forward bundle apart from a single quoted reply chain (`=== 消息 1 ===` + `[消息类型] 引用消息`).
+ * Unwraps a lone wrapper entry whose only payload is a nested forward (`[群聊的聊天记录]` + `[关联消息]`).
+ */
+function quotedForwardBundle(parsed: ParsedForward): ParsedForward | undefined {
+  if (parsed.title !== undefined || parsed.entries.length > 1) return parsed
+  const only = parsed.entries[0]
+  if (!only?.nested) return undefined
+  if (!only.sender && only.text.length === 0 && only.attachments.length === 0 && only.quotes.length === 0) {
+    return only.nested.title
+      ? { title: only.nested.title, entries: only.nested.entries }
+      : { entries: only.nested.entries }
+  }
+  return parsed
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -470,16 +524,16 @@ async function interactionSessions(bot: QQBot, frame: GatewayDispatch, now: numb
     chatId: chat.id,
   }
   if (messageId) referrer.messageId = messageId
+  const identity = resolveButtonIdentity(nonEmpty(resolved.button_id), nonEmpty(resolved.button_data))
   const button: ButtonEvent = {
     bot,
-    id: buttonIdOf(resolved),
+    id: identity.id,
     user: interactionUser(payload, resolved),
     chat,
     referrer,
     time,
   }
-  const buttonData = nonEmpty(resolved.button_data)
-  if (buttonData) button.data = buttonData
+  if (identity.data !== undefined) button.data = identity.data
   if (messageId) button.message = { id: messageId, chat }
   return [bot.session({ type: 'interaction/button', id, timestamp: time, button })]
 }
@@ -513,22 +567,74 @@ function interactionUser(payload: Dict, resolved: Dict): UserRef {
   return { id }
 }
 
+/** Suffix appended by `layoutKeyboard` when deduplicating wire `button.id` values (`id#2`, `id#3`…). */
+const DEDUPE_SUFFIX = /#\d+$/
+
+/** Whether a wire `button_id` is numeric-only or synthetic (`btn_1`) rather than a semantic callback id. */
+function isSyntheticButtonId(id: string): boolean {
+  return /^\d+$/.test(id) || /^btn_\d+$/.test(id)
+}
+
+/** Canonical callback button identity recovered from `INTERACTION_CREATE` `data.resolved`. */
+export interface ResolvedButtonIdentity {
+  /** Canonical callback button id (`attrs.id`). */
+  id: string
+  /** Optional callback payload (`attrs.data`), omitted when `button_data` only echoed the button id. */
+  data?: string
+}
+
 /**
- * The id of the clicked button.
+ * Resolve canonical `(id, data)` from QQ `INTERACTION_CREATE` `resolved.button_id` and `resolved.button_data`.
  *
- * `resolved.button_id` is what a custom keyboard sets, but the platform omits it for some clients, so the `id` is
- * recovered from `button_data`, where a callback button carries `data = id[:data]`.
+ * `keyboardButton` encodes `<button type="action" id="x" data="y">` as `action.data = "x:y"` (and bare `"x"` when
+ * `data` is absent), while `layoutKeyboard` deduplicates repeated wire ids as `"x#2"`, `"x#3"`, and some clients omit
+ * or replace `button_id` with a numeric index. This recovers the canonical button `id`, strips the `${id}:` prefix
+ * from `data`, never leaks a bare button id into `data`, and keeps independent template-keyboard payloads intact.
  *
- * @param resolved - `data.resolved` of the interaction.
- * @returns the button id, possibly empty when the event carries neither field.
+ * @param rawIdInput - `resolved.button_id` from the interaction payload.
+ * @param rawDataInput - `resolved.button_data` from the interaction payload.
+ * @returns canonical `{ id, data }`.
  */
-function buttonIdOf(resolved: Dict): string {
-  const id = nonEmpty(resolved.button_id)
-  if (id) return id
-  const data = nonEmpty(resolved.button_data)
-  if (!data) return ''
-  const index = data.indexOf(':')
-  return index > 0 ? data.slice(0, index) : ''
+export function resolveButtonIdentity(
+  rawIdInput: string | undefined,
+  rawDataInput: string | undefined,
+): ResolvedButtonIdentity {
+  const rawId = nonEmpty(rawIdInput) ?? ''
+  const rawData = nonEmpty(rawDataInput)
+
+  if (rawData !== undefined) {
+    const colon = rawData.indexOf(':')
+    if (colon > 0) {
+      const prefix = rawData.slice(0, colon)
+      const payload = rawData.slice(colon + 1)
+      const canonicalId = rawId.replace(DEDUPE_SUFFIX, '')
+      const matchesEncodedPrefix = !rawId
+        || rawId === prefix
+        || canonicalId === prefix
+        || isSyntheticButtonId(rawId)
+        || (rawId !== prefix && prefix.includes('.'))
+      if (matchesEncodedPrefix) {
+        return payload ? { id: prefix, data: payload } : { id: prefix }
+      }
+      return { id: rawId, data: rawData }
+    }
+
+    const canonicalId = rawId.replace(DEDUPE_SUFFIX, '')
+    if (rawId && rawData === rawId) return { id: rawId }
+    if (rawId && rawData === canonicalId) return { id: canonicalId }
+    if (isSyntheticButtonId(rawId) || (!rawId && rawData.includes('.'))) {
+      return { id: rawData }
+    }
+    if (rawId && rawData.includes('.') && !rawId.includes('.')) {
+      return { id: rawData }
+    }
+    return { id: rawId, data: rawData }
+  }
+
+  if (rawId) {
+    return { id: rawId.replace(DEDUPE_SUFFIX, '') }
+  }
+  return { id: '' }
 }
 
 /**

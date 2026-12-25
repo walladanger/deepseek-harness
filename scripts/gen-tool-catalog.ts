@@ -15,8 +15,10 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type OfficeKit from '@deepseek-ai/dsh-office-kit'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import SessionStore, { type SessionId } from '@deepseek-ai/dsh-session'
+import { type Session, type SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionPersistence from '@deepseek-ai/dsh-session-persistence'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SqliteSessionQueryEngine from '@deepseek-ai/dsh-session-query-sqlite'
 import GoalService from '@deepseek-ai/dsh-goal'
@@ -62,6 +64,8 @@ import * as ToolFsSearch from '@deepseek-ai/dsh-tool-fs-search'
 import * as ToolStrReplaceEditor from '@deepseek-ai/dsh-tool-str-replace-editor'
 import TerminalSessionService from '@deepseek-ai/dsh-terminal'
 import * as ToolPty from '@deepseek-ai/dsh-tool-terminal'
+import * as ExecHostPolicy from '@deepseek-ai/dsh-exec-host-policy'
+import ExecHostRegistry from '@deepseek-ai/dsh-exec-host'
 import * as TerminalPanel from '@deepseek-ai/dsh-terminal-panel'
 import * as ToolGoal from '@deepseek-ai/dsh-tool-goal'
 import { Config as ImConfig } from '@deepseek-ai/dsh-im/src/config.ts'
@@ -90,13 +94,10 @@ import McpResources from '@deepseek-ai/dsh-mcp-resources'
 import * as ToolSubagent from '@deepseek-ai/dsh-tool-subagent'
 import * as ToolSubagentOar from '@deepseek-ai/dsh-experimental-tool-subagent-oar'
 import * as ToolWeb from '@deepseek-ai/dsh-tool-web'
-import WorkflowEngine from '@deepseek-ai/dsh-workflow'
-import type { WorkflowRun, WorkflowStartRequest } from '@deepseek-ai/dsh-workflow'
-import * as ToolRalph from '@deepseek-ai/dsh-tool-ralph'
-import * as ToolWorkflow from '@deepseek-ai/dsh-tool-workflow'
 import * as ToolWorkspaceDependencies from '@deepseek-ai/dsh-tool-workspace-dependencies'
 import { githubSlug } from './verify-md-links.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { registerTestAgent } from '@deepseek-ai/dsh-agent-loop-testkit'
 
 /** Attachment seam marker that makes the attachments-conditional `read_image` schema harvestable. */
 class CatalogAttachmentStore extends AttachmentStore {
@@ -125,13 +126,6 @@ class CatalogAttachmentStore extends AttachmentStore {
 const root = resolve(import.meta.dirname, '..')
 const OUT = 'docs/tool-catalog.md'
 
-/** Workflow tools expose their schemas without executing a program. */
-class CatalogWorkflowEngine extends WorkflowEngine {
-  start(_request: WorkflowStartRequest): WorkflowRun {
-    throw new Error('gen-tool-catalog: workflow execution is unavailable during schema harvest')
-  }
-}
-
 /** Schema collection needs the persistence service but must never access stored Sessions. */
 class CatalogSessionPersistence extends SessionPersistence {
   create = unavailableCatalogPersistence
@@ -139,6 +133,8 @@ class CatalogSessionPersistence extends SessionPersistence {
   flush = unavailableCatalogPersistence
   stat = unavailableCatalogPersistence
   list = unavailableCatalogPersistence
+  capabilities = unavailableCatalogPersistence
+  reserveDeletion = unavailableCatalogPersistence
 }
 
 /** Schema collection does not read Workspace records or open their durable domain. */
@@ -162,11 +158,11 @@ function unavailableCatalogPersistence(): never {
 function registerCatalogSubagentProvider(ctx: Context, name: string): void {
   const provider: SubagentProvider = {
     name,
-    capabilities: { agentOptions: true, agentPreset: true, outputSchema: true, depthLimit: true },
+    capabilities: { agentOptions: true, agentPreset: true, depthLimit: true },
     inheritsParentContext: false,
     start: () => Promise.reject(new Error('tool-catalog provider cannot start a child')),
     // Declared so consumers configured for continuable background mode mount.
-    prepareContinuable: () => Promise.reject(new Error('tool-catalog provider cannot prepare a child')),
+    continuable: true,
   }
   ctx.subagents.registerProvider(provider)
 }
@@ -490,6 +486,21 @@ const TOOL_PACKAGES: ToolPackage[] = [
       'glob and grep are unconditional discovery tools that spawn the packaged ripgrep binary (`@vscode/ripgrep`) through ctx.subprocess as ordinary foreground calls (never background jobs) — no host `rg` install and no shell layer. The catalog uses `sampleOverCapGlobResults: true`; deployments must choose that behavior explicitly. Capped results save the complete formatted list through the optional ctx.spillStore backend; returned locators are follow-up-readable/searchable when the backend exposes local paths in co-located deployments.',
   },
   {
+    pkg: '@deepseek-ai/dsh-exec-host-policy',
+    dir: 'exec-host-policy',
+    source: {
+      change_host: 'packages/experimental/exec-host-policy/src/change-host.ts',
+      list_host: 'packages/experimental/exec-host-policy/src/list-host.ts',
+    },
+    requires: ['ctx.tools', 'ctx.execHosts', 'ctx.sessionProjections', 'ctx.systemPrompt', 'ctx.workingDirectory', 'ctx.fs', 'a calling Agent (change_host)'],
+    writes: ['tool/call', 'workspace-root/change', 'tool/result'],
+    async mount(ctx) {
+      await ctx.plugin(ExecHostRegistry)
+      await ctx.plugin(ExecHostPolicy, ExecHostPolicy.Config({}))
+    },
+    note: 'The switch style registers `list_host` and `change_host`, and offers them only to an Agent whose Session may use more than one machine; a Host plugin records those machines through `ctx.execHostPolicy`. The `parameter` and `prefix` styles register neither tool and add a host parameter or prefixed copies to the tools that support execution hosts.',
+  },
+  {
     pkg: '@deepseek-ai/dsh-tool-terminal',
     dir: 'tool-terminal',
     source: 'packages/experimental/tool-terminal/src/index.ts',
@@ -522,7 +533,7 @@ const TOOL_PACKAGES: ToolPackage[] = [
     pkg: '@deepseek-ai/dsh-tool-goal',
     dir: 'tool-goal',
     source: 'packages/goal/tool-goal/src/index.ts',
-    requires: ['ctx.tools', 'ctx.agents', 'ctx.goals', 'ctx.systemPrompt', 'a calling Agent in an authorized open turn'],
+    requires: ['ctx.tools', 'ctx.agents', 'ctx.goals', 'ctx.systemPrompt', 'ctx.sessionProjections', 'a calling Agent in an authorized open turn'],
     writes: ['tool/call', 'goal/change for mutations', 'tool/result'],
     async mount(ctx) {
       await ctx.plugin(AgentRegistry)
@@ -565,21 +576,6 @@ const TOOL_PACKAGES: ToolPackage[] = [
     },
     note:
       'The lsp tool keeps provider selection and language-server subprocesses behind ctx.lsp, so its model-visible schema stays stable across providers. Requires a registered provider (e.g. `@deepseek-ai/dsh-lsp-stdio`) at runtime; without one, a query returns the structured `LSP_UNAVAILABLE` error rather than changing the schema.',
-  },
-  {
-    pkg: '@deepseek-ai/dsh-tool-ralph',
-    dir: 'tool-ralph',
-    source: 'packages/experimental/tool-ralph/src/index.ts',
-    requires: ['ctx.tools', 'ctx.workflowEngine', 'ctx.subagents', 'ctx.systemPrompt', 'a calling Agent (exec.agent parents every fresh round)'],
-    writes: ['tool/call', 'tool/result', 'workflow and child session events during execution'],
-    async mount(ctx) {
-      await ctx.plugin(SubagentRuntime)
-      registerCatalogSubagentProvider(ctx, 'mock')
-      await ctx.plugin(CatalogWorkflowEngine)
-      await ctx.plugin(ToolRalph, { subagentProvider: 'mock' })
-    },
-    note:
-      'A fixed foreground workflow starts one fresh structured child per round; the model selects only the immutable objective and an optional round cap.',
   },
   {
     pkg: '@deepseek-ai/dsh-tool-skill',
@@ -703,9 +699,25 @@ const TOOL_PACKAGES: ToolPackage[] = [
       await ctx.plugin(AgentRegistry)
       await ctx.plugin(SessionStore)
       await ctx.plugin(SubagentRuntime)
+      // The provider has no persistence backend mounted yet: this data stays in memory and owns no handle.
+      const data = await ctx.sessionData.create(brandString<SessionId>('tool-catalog-team-lead'))
+      let session: Session
+      try {
+        session = ctx.sessions.prepare(data, { mode: 'create' })
+        await data.flush()
+        ctx.effect(function* () {
+          yield ctx.sessions.enter(session)
+          ctx.sessions.announce(session)
+        }, 'gen-tool-catalog.team-lead')
+      } catch (error: unknown) {
+        await data.close().catch((closeError: unknown) => {
+          // The failed publication is the actionable cause; a failing close of the same data does not replace it.
+          ctx.logger.warn(`gen-tool-catalog: closing tool-catalog-team-lead data failed: ${String(closeError)}`)
+        })
+        throw error
+      }
       await ctx.plugin(CatalogSessionPersistence)
       await ctx.plugin(TeamService)
-      const session = ctx.sessions.create(brandString<SessionId>('tool-catalog-team-lead'))
       let agent!: Agent
       await ctx.plugin(Object.assign(async (inner: Context) => {
         agent = {
@@ -715,7 +727,7 @@ const TOOL_PACKAGES: ToolPackage[] = [
           status: 'idle',
         } as unknown as Agent
         Object.assign(agent, { ctx: createScope(inner, agent).ctx })
-        await inner.agents.register(agent)
+        await registerTestAgent(inner, agent)
       }, { inject: ['tools', 'systemPrompt', 'agents', 'agentTeams'] }))
       await ctx.agentTeams.setEnabled(agent, true)
       await ctx.plugin(ToolTeam)
@@ -752,19 +764,6 @@ const TOOL_PACKAGES: ToolPackage[] = [
       await ctx.plugin(ToolWorktree)
     },
     note: 'Enabled through the Change requests & worktrees bundle on Web and Desktop; other profiles can select the standalone bundle. `enter_worktree` moves the Session into the worktree a name selects in the pool of the checkout it works in, creating a new branch and checkout from a pinned local commit under existing write permissions when none has that name. `exit_worktree` returns the Session to the checkout it came from; the branch and checkout remain.',
-  },
-  {
-    pkg: '@deepseek-ai/dsh-tool-workflow',
-    dir: 'tool-workflow',
-    source: 'packages/workflow/tool-workflow/src/index.ts',
-    requires: ['ctx.tools', 'ctx.workflowEngine', 'ctx.systemPrompt', 'a calling Agent (exec.agent parents the script children)'],
-    writes: ['tool/call', 'tool/result'],
-    async mount(ctx) {
-      await ctx.plugin(SubagentRuntime)
-      registerCatalogSubagentProvider(ctx, 'mock')
-      await ctx.plugin(CatalogWorkflowEngine)
-      await ctx.plugin(ToolWorkflow)
-    },
   },
   {
     pkg: '@deepseek-ai/dsh-tool-workspace-dependencies',
@@ -878,6 +877,7 @@ export async function collectToolCatalog(packages: ToolPackage[] = TOOL_PACKAGES
     // plugins mounted still tears the context down (no leaked registry/provider
     // fiber) — the repo's "dispose must reach quiescence" rule.
     try {
+      await ctx.plugin(PersistedSessionDataService)
       await ctx.plugin(SessionProjectionRegistry)
       await ctx.plugin(SystemPrompt)
       await ctx.plugin(LocalFileSystem)

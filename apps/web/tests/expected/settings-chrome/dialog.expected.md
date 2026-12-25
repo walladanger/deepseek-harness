@@ -3,7 +3,6 @@
   - navigation:
     - button "通用设置"
     - button "模型"
-    - button "插件管理"
     - button "Agent 预设"
     - button "远程连接"
   - button "打开配置文件"
@@ -47,6 +46,8 @@
     - heading "数据管理" [level=3]
     - text: 在使用官方模型 API 时上传 Session Log 帮助改进 DeepSeek 模型与产品
     - switch "在使用官方模型 API 时上传 Session Log"
+    - text: 导入 DeepSeek 会话 从 DeepSeek 账号或官网导出的 ZIP 文件导入聊天记录，在 DeepSeek Harness 中继续对话
+    - button "导入"
   - region "版本与更新":
     - heading "版本与更新" [level=3]
     - text: 当前版本：{{version}}

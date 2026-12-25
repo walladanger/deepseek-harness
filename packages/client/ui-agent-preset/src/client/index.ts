@@ -1,20 +1,8 @@
 /**
- * Agent-preset surface plugin, browser half — three surfaces over one roster:
- * a chip on the new-session screen for the session about to start, a
- * read-only label in the session header, and a settings section that lists
- * the roster (selection, the new-task default, a read-only view of each
- * declared composition, and the way into Creator mode).
- *
- * A running session keeps the composition it began with (the host switches a
- * session's preset only before its first turn). That is what splits
- * the choice from the display: the hero chip is before-the-fact, while the
- * header only reports what a session already runs. The default preset is
- * edited where the roster is visible — the settings section's "make default"
- * — so General settings carries no duplicate control for the same field.
- *
- * Coding Tools (General settings) hide PTC and Minimal from the hero menu
- * and Settings roster when off. Hidden saved defaults fall back to Standard;
- * the existing gate clears staged choices while existing sessions keep their composition.
+ * Shares the preset roster across Settings, the Session header and both pickers. Only the Host can confirm
+ * whether a Session can still switch presets. Imported history without a recorded preset can still allow a
+ * choice.
+ * @see [Use this package](../../README.md#use-this-package)
  */
 
 // Type-only: pulls the Session Controller service merge (ctx.sessions).
@@ -36,6 +24,9 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { AgentPresetLabel } from './AgentPresetLabel.tsx'
 import { CreatePluginMenuItem } from './CreatePluginMenuItem.tsx'
 import type { AgentPresetLabelInjected } from './AgentPresetLabel.tsx'
+import { AgentPresetComposerSeat } from './AgentPresetComposerSeat.tsx'
+import type { AgentPresetComposerSeatInjected } from './AgentPresetComposerSeat.tsx'
+import { createComposerNoticeStore, createComposerNoticeYieldStore } from './composer-notice-store.ts'
 import { AgentPresetSeat } from './AgentPresetSeat.tsx'
 import type { AgentPresetSeatInjected } from './AgentPresetSeat.tsx'
 import { AgentPresetSection } from './AgentPresetSection.tsx'
@@ -53,6 +44,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   }
 }
 
+export type { AgentPresetComposerSeatInjected, AgentPresetComposerSeatProps } from './AgentPresetComposerSeat.tsx'
 export type { AgentPresetLabelInjected, AgentPresetLabelProps } from './AgentPresetLabel.tsx'
 export type { AgentPresetSeatInjected, AgentPresetSeatProps } from './AgentPresetSeat.tsx'
 export type { AgentPresetSectionInjected, AgentPresetSectionProps } from './AgentPresetSection.tsx'
@@ -63,11 +55,11 @@ export { AGENT_PRESET_SETTINGS_NS, writeDefaultPreset } from './settings-store.t
 
 /** Required services (cordis fiber inject); `uiResponsive` owns the hero chip's `useMediaQuery` prop. */
 export const inject = [
-  'slots', 'sessions', 'locale', 'remote', 'remote.agentPresets', 'remote.settings', 'configForms', 'uiResponsive',
+  'slots', 'sessions', 'locale', 'remote', 'remote:agentPresets', 'remote:settings', 'configForms', 'uiResponsive',
 ]
 
 /**
- * Mount the roster surfaces: hero chip, session-header label, settings section.
+ * Mount the roster surfaces: hero chip, composer chip, session-header label, settings section.
  * @param ctx - the browser plugin context.
  */
 export function apply(ctx: ClientContext): void {
@@ -108,6 +100,8 @@ export function apply(ctx: ClientContext): void {
     return seat
   }
   const section = new AgentPresetSectionController(ctx)
+  const composerNoticeDismissed = createComposerNoticeStore()
+  const composerNoticeYielded = createComposerNoticeYieldStore()
   // Turning Developer tools off clears the shared stage before any apply can compose it.
   const developerTools = ctx.configForms.developerTools.enabled
   ctx.effect(() => developerTools.subscribe(() => {
@@ -208,9 +202,26 @@ export function apply(ctx: ClientContext): void {
       }
     }
 
+    const composerSeatInjected = (sessionId: SessionId): AgentPresetComposerSeatInjected => {
+      const seat = seatInjected(sessionId)
+      return {
+        ...seat,
+        hooks: { ...seat.hooks, composerNoticeDismissed, composerNoticeYielded },
+        dismissComposerNotice: () => { composerNoticeDismissed.set(true) },
+        yieldComposerNotice: () => {
+          const yielded = composerNoticeYielded.getSnapshot()
+          if (!yielded.includes(sessionId)) composerNoticeYielded.set([...yielded, sessionId])
+        },
+      }
+    }
+
     const labelInjected = (): AgentPresetLabelInjected => ({
       hooks: { agentPresets: controller.store },
       load: () => controller.load(),
+      readLabel: async (sessionId) => {
+        const result = await ctx.remote.agentPresets.label(sessionId)
+        return result.ok ? result.value : null
+      },
     })
 
     const startCreatorDraft = () => {
@@ -228,6 +239,12 @@ export function apply(ctx: ClientContext): void {
         locale: 'settings.agentPreset',
         inject: seatInjected,
       }, AgentPresetSeat)
+      const composerChip = scope.slots.register({
+        name: 'conversation.input.left',
+        id: 'agent-preset',
+        locale: 'settings.agentPreset',
+        inject: composerSeatInjected,
+      }, AgentPresetComposerSeat)
       const label = scope.slots.register({
         name: 'conversation.session.header.actions',
         id: 'agent-preset',
@@ -239,9 +256,10 @@ export function apply(ctx: ClientContext): void {
       return () => {
         creatorDraft = undefined
         chip()
+        composerChip()
         label()
       }
-    }, 'ui-agent-preset: new-session chip and header label')
+    }, 'ui-agent-preset: preset chips and header label')
 
     scope.slots.inject('plugins.add.actions', () => scope.slots.register({
       name: 'plugins.add.actions',

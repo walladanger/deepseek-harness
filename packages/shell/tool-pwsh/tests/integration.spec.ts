@@ -8,6 +8,7 @@
  * PowerShell); the fake-executor suite (tools.spec.ts) carries the coverage
  * gate.
  */
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 
@@ -65,6 +66,7 @@ describe.skipIf(!hasPwsh)('pwsh tool over the real pwsh executor', () => {
     ctx = new Context()
 
     provideWorkingDirectoryFixture(ctx)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
@@ -140,7 +142,6 @@ describe.skipIf(!hasPwsh)('pwsh tool over the real pwsh executor', () => {
   it('a background run settles through the REAL job_output tool', async () => {
     const started = await call('pwsh', {
       command: 'Start-Sleep -Milliseconds 300; Write-Output bg-done',
-      description: 'background greeting',
       run_in_background: true,
     })
     expect(started.isError).toBe(false)

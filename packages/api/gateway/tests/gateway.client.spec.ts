@@ -130,6 +130,12 @@ type FixtureContext = Omit<Context, 'remote'> & {
   readonly remote: ClientRemote & TypertRemoteScopeApi<'fixture'>
 }
 
+function probeNamespace(ctx: Pick<Context, 'get'>): Record<string, unknown> {
+  const value: unknown = ctx.get('remote:probe')
+  if (typeof value !== 'object' || value === null) throw new Error('expected remote:probe namespace')
+  return value as Record<string, unknown>
+}
+
 // Compile-time contract of `$on`: the key face is the forwarding selection and
 // the listener signature is the owning package's own Cordis declaration.
 function remoteEventContracts(remote: ClientRemote): void {
@@ -822,7 +828,7 @@ describe('Client Typert API', () => {
 
     await assembly.dispose()
     expect((ctx.remote as unknown as Record<string, unknown>).probe).toBeUndefined()
-    expect(ctx.get('remote.probe')).toBeUndefined()
+    expect(ctx.get('remote:probe')).toBeUndefined()
     expect(ctx.get('probe')).toBe(businessProbe)
     expect(ctx.typert.remotes.list()).toEqual([])
     await expect(retained?.('agent-1', { objective: 'ship' })).resolves.toMatchObject({
@@ -894,7 +900,7 @@ describe('Client Typert API', () => {
 
     await assembly.dispose()
     expect((ctx.remote as unknown as Record<string, unknown>).probe).toBeUndefined()
-    expect(ctx.get('remote.probe')).toBeUndefined()
+    expect(ctx.get('remote:probe')).toBeUndefined()
   })
 
   it('uses the caller Context identity for scoped namespace methods', async () => {
@@ -924,7 +930,7 @@ describe('Client Typert API', () => {
       .rejects.toThrow('requires a "fixture" Context')
 
     await assembly.dispose()
-    expect(ctx.get('remote.probe')).toBeUndefined()
+    expect(ctx.get('remote:probe')).toBeUndefined()
   })
 
   it('accepts weak result codecs and rejects namespace collisions before registration', async () => {
@@ -978,7 +984,7 @@ describe('Client Typert API', () => {
       package: '@fixture/service-method-conflict',
       descriptors: [{ ...context, id: '@fixture/probe#probe/remove', method: 'remove' }],
     })).rejects.toThrow('conflicts with its namespace service')
-    const scopedService = ctx.get('remote.probe') as unknown as object
+    const scopedService = probeNamespace(ctx)
     Object.defineProperty(scopedService, 'custom', { configurable: true, value: () => undefined })
     await expect(ctx.remote.$mount({
       package: '@fixture/service-own-property-conflict',
@@ -987,7 +993,7 @@ describe('Client Typert API', () => {
     Reflect.deleteProperty(scopedService, 'custom')
     await disposeScoped()
 
-    const disposeRemoteTypert = ctx.reflect.provide('remote.typert', { owner: 'fixture' })
+    const disposeRemoteTypert = ctx.reflect.provide('remote:typert', { owner: 'fixture' })
     await expect(ctx.remote.$mount({
       package: '@fixture/context-property-conflict',
       descriptors: [{ ...context, namespace: 'typert' }],
@@ -1079,7 +1085,7 @@ describe('Client Typert API', () => {
       package: '@fixture/context-anchor',
       descriptors: [contextDescriptor()],
     })
-    const namespace = ctx.get('remote.probe') as unknown as {
+    const namespace = probeNamespace(ctx) as {
       installScoped: (...args: unknown[]) => void
       readonly create?: unknown
     }
@@ -1162,11 +1168,11 @@ describe('Client Typert API', () => {
 
     await disposeDirect()
     // The namespace survives its first group: the second contribution still owns methods on it.
-    const surviving = ctx.get('remote.probe') as unknown as Record<string, unknown> | undefined
+    const surviving = probeNamespace(ctx)
     expect(surviving).toBeDefined()
-    expect(surviving?.create).toBeUndefined()
+    expect(surviving.create).toBeUndefined()
     await disposeScoped()
-    expect(ctx.get('remote.probe')).toBeUndefined()
+    expect(ctx.get('remote:probe')).toBeUndefined()
   })
 
   it('unparks a namespace dependent only after its contribution methods exist', async () => {
@@ -1175,8 +1181,8 @@ describe('Client Typert API', () => {
     let observed: string | undefined
     // Parked before the mount: the unpark moment is the observation — the
     // atomic-visibility guarantee says the service never appears methodless.
-    const parked = ctx.inject(['remote.probe'], (probeCtx) => {
-      observed = typeof (probeCtx.get('remote.probe') as { create?: unknown } | undefined)?.create
+    const parked = ctx.inject(['remote:probe'], (probeCtx) => {
+      observed = typeof (probeCtx.get('remote:probe') as { create?: unknown } | undefined)?.create
     })
     const dispose = await ctx.remote.$mount({ package: '@fixture/atomic-visibility', descriptors: [direct] })
     await parked
@@ -1287,22 +1293,22 @@ describe('Client Typert API', () => {
       package: '@fixture/maybe-contribution',
       descriptors: [maybeDescriptor()],
     })
-    const namespace = ctx.get('remote.probe') as unknown as Record<string, unknown>
+    const namespace = probeNamespace(ctx)
 
     await disposeCreate()
 
-    expect(ctx.get('remote.probe') !== undefined).toBe(true)
+    expect(ctx.get('remote:probe') !== undefined).toBe(true)
     expect(namespace.create).toBeUndefined()
     expect(namespace.maybe).toBeTypeOf('function')
 
     await disposeMaybe()
-    expect(ctx.get('remote.probe')).toBeUndefined()
+    expect(ctx.get('remote:probe')).toBeUndefined()
   })
 
   it('fails a method obtained from a withdrawn namespace getter', async () => {
     const ctx = await bench(vi.fn<ConnectionHandle['rpc']['call']>())
     const dispose = await ctx.remote.$mount({ package: '@fixture/probe', descriptors: [directDescriptor()] })
-    const namespace = ctx.get('remote.probe') as unknown as object
+    const namespace = probeNamespace(ctx)
     const getWithdrawn = Object.getOwnPropertyDescriptor(namespace, 'create')?.get?.bind(namespace)
 
     await dispose()
@@ -1400,24 +1406,24 @@ describe('Client Typert API', () => {
       spy.mockRestore()
     }
 
-    expect(ctx.get('remote.probe')).toBeUndefined()
+    expect(ctx.get('remote:probe')).toBeUndefined()
     await vi.waitFor(() => { expect(ctx.typert.remotes.list()).toEqual([]) })
     const retry = await ctx.remote.$mount({ package: '@fixture/scoped-retry', descriptors: [contextDescriptor()] })
-    expect((ctx.get('remote.probe') as unknown as Record<string, unknown>).rename).toBeTypeOf('function')
+    expect(probeNamespace(ctx).rename).toBeTypeOf('function')
     await retry()
   })
 
   it('unregisters an empty scoped namespace so another provider can claim its name', async () => {
     const ctx = await bench(vi.fn<ConnectionHandle['rpc']['call']>())
     const dispose = await ctx.remote.$mount({ package: '@fixture/scoped', descriptors: [contextDescriptor()] })
-    expect(ctx.get('remote.probe')).toBeDefined()
+    expect(ctx.get('remote:probe')).toBeDefined()
 
     await dispose()
 
-    expect(ctx.get('remote.probe')).toBeUndefined()
+    expect(ctx.get('remote:probe')).toBeUndefined()
     const replacement = { owner: 'replacement' }
-    const disposeReplacement = ctx.reflect.provide('remote.probe', replacement)
-    expect(ctx.get('remote.probe')).toBe(replacement)
+    const disposeReplacement = ctx.reflect.provide('remote:probe', replacement)
+    expect(ctx.get('remote:probe')).toBe(replacement)
     await disposeReplacement()
   })
 
@@ -2348,9 +2354,9 @@ describe('Client Typert API', () => {
     const ctx = await bench(vi.fn<ConnectionHandle['rpc']['call']>())
     let visible: string[] | undefined
     const consumer = ctx.plugin({
-      inject: ['remote.probe'],
+      inject: ['remote:probe'],
       apply(scope) {
-        const namespace = scope.get('remote.probe') as unknown as Record<string, unknown>
+        const namespace = probeNamespace(scope)
         visible = [typeof namespace.watch, typeof namespace.archive]
       },
     })
@@ -2861,12 +2867,12 @@ describe('Client Typert API', () => {
 })
 
 describe('Remote stream client carrier lifecycle', () => {
-  it('keeps answering streams pending while event cleanup delays Connection recovery', async () => {
+  it('reopens answering streams only after the replacement generation is ready', async () => {
     await withFakeWebSocket('https://harness.example/', async () => {
       const ctx = new Context()
       installConnection(ctx, { interactions: 'answer', location: { hostname: 'harness.example' } })
       const connection = ctx.get('connection') as ConnectionHandle
-      const mux = new RemoteStreamMuxClient(undefined, true)
+      const mux = new RemoteStreamMuxClient(undefined, true, () => connection.generation.getSnapshot())
       const cleanup = Promise.withResolvers<undefined>()
       const carrierFailed = vi.fn()
       let openings = 0
@@ -2910,11 +2916,11 @@ describe('Remote stream client carrier lifecycle', () => {
         const continued = iterator.next()
         void continued.catch(() => undefined)
         firstSocket.drop()
-        await vi.waitFor(() => { expect(openings).toBe(2) })
-        // Settle the second open's promise reactions while event cleanup is still held.
+        await vi.waitFor(() => { expect(carrierFailed).toHaveBeenCalledTimes(1) })
+        // Settle the retry's promise reactions while event cleanup still holds the lost generation.
         await new Promise<void>((resolve) => { setImmediate(resolve) })
         expect(connection.generation.getSnapshot()).toBeDefined()
-        expect(carrierFailed).toHaveBeenCalledTimes(1)
+        expect(openings).toBe(1)
         expect(FakeWebSocket.sockets).toHaveLength(1)
         const cancelled = new AbortController()
         const awaiting = mux.open('fixture/abandoned', {}, cancelled.signal)[Symbol.asyncIterator]().next()
@@ -2925,15 +2931,19 @@ describe('Remote stream client carrier lifecycle', () => {
         cleanup.resolve(undefined)
         await vi.waitFor(() => { expect(FakeWebSocket.sockets).toHaveLength(2) })
         const replacement = FakeWebSocket.sockets[1]!
-        await vi.waitFor(() => { expect(replacement.sent).toHaveLength(2) })
-        const replacementEvents = replacement.sent.map(parseRemoteStreamClientMessage)
-        for (const frame of replacementEvents) {
-          if (frame.type !== 'open') throw new Error('fixture expected replacement open')
-          replacement.receive({
-            type: 'item', streamId: frame.streamId,
-            value: frame.endpoint === '$events' ? 'ready' : 'replacement',
-          })
+        await vi.waitFor(() => { expect(replacement.sent).toHaveLength(1) })
+        const replacementEvents = parseRemoteStreamClientMessage(replacement.sent[0]!)
+        if (replacementEvents.type !== 'open' || replacementEvents.endpoint !== '$events') {
+          throw new Error('fixture expected the replacement to open events first')
         }
+        await new Promise<void>((resolve) => { setImmediate(resolve) })
+        expect(replacement.sent).toHaveLength(1)
+        replacement.receive({ type: 'item', streamId: replacementEvents.streamId, value: 'ready' })
+        await vi.waitFor(() => { expect(replacement.sent).toHaveLength(2) })
+        const replacementFollow = parseRemoteStreamClientMessage(replacement.sent[1]!)
+        if (replacementFollow.type !== 'open') throw new Error('fixture expected replacement follow open')
+        expect(openings).toBe(2)
+        replacement.receive({ type: 'item', streamId: replacementFollow.streamId, value: 'replacement' })
         await expect(continued).resolves.toMatchObject({ value: { generation: 2, value: 'replacement' } })
       } finally {
         cleanup.resolve(undefined)

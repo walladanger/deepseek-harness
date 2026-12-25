@@ -7,9 +7,11 @@ import { afterEach, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { MemorySessionDataService, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import LlmRuntime, { createUserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore, { type SessionId } from '@deepseek-ai/dsh-session'
+import { type SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
@@ -43,12 +45,13 @@ async function setup(mode: 'native' | 'ptc', skills: string[]) {
   provideWorkingDirectoryFixture(ctx)
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt, { personaPrefix: '', personaSuffix: '' })
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(mode === 'ptc' ? PtcToolRegistry : NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   await ctx.plugin(SkillRegistry)
   await ctx.plugin(ToolSkill)
   await ctx.plugin(SkillOffice)
@@ -86,9 +89,16 @@ it.each(['native', 'ptc'] as const)('loads the office skill in %s; resume and fo
   }
   for (const request of requests) expect(request).not.toMatch(/dsoffice|fragment rectangles/u)
   const seed = agent.session.snapshotEvents()
-  const { agent: resumed } = await ctx.agents.create({ sessionId: brandString<SessionId>('resumed-office'), agentOptions: { provider: 'mock', model: 'model' }, seed })
+  const agentOptions = { provider: 'mock', model: 'model' }
+  const resumedData = await ctx.sessionData.create(brandString<SessionId>('resumed-office'), undefined, { seed })
+  const { agent: resumed } = await ctx.agents.createFromData(resumedData, { agentOptions })
   await send(resumed)
-  const { agent: forked } = await ctx.agents.create({ sessionId: brandString<SessionId>('forked-office'), agentOptions: { provider: 'mock', model: 'model' }, seed, meta: { parentSession: agent.id } })
+  const forkedData = await ctx.sessionData.create(
+    brandString<SessionId>('forked-office'),
+    { parentSession: agent.id },
+    { seed },
+  )
+  const { agent: forked } = await ctx.agents.createFromData(forkedData, { agentOptions })
   await send(forked)
   for (const request of adapter.requests.slice(2)) {
     const text = JSON.stringify(request)
@@ -123,5 +133,8 @@ it.each(['native', 'ptc'] as const)('accepts loaded instructions without a rende
   await send(agent, 'Edit the Office files without visual inspection.')
   const events = agent.session.snapshotEvents()
   expect(JSON.stringify(events)).toContain('# Office tasks')
-  expectNoRenderContext(events)
+  const officeCtx = new Context()
+  contexts.push(officeCtx)
+  await officeCtx.plugin(MemorySessionDataService)
+  await expectNoRenderContext(officeCtx, events)
 })

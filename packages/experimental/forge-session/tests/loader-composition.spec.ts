@@ -20,7 +20,9 @@ import type { GenerateOptions, LlmResolvedModelInfo, StreamChunk, ToolCallBlock 
 import NodeRuntime from '@deepseek-ai/dsh-ptc-runtime-node'
 import LocalSandbox from '@deepseek-ai/dsh-sandbox-local'
 import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy'
-import SessionStore, { pluginRecordOf, type SessionId } from '@deepseek-ai/dsh-session'
+import { type SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore, { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import type { Session } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as ShellEnv from '@deepseek-ai/dsh-shell-env'
@@ -39,13 +41,15 @@ import type { SessionChangeRequest, SessionChangeRequestsListener } from '../src
 import type { ShellExecution } from '@deepseek-ai/dsh-shell'
 import type { ToolExecution, ToolExecutionResult, ToolExecutionToken } from '@deepseek-ai/dsh-tools'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { checkpointRowsOf, createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 
 /**
  * GitHub CLI fixture: `pr create` prints PR 8; `pr view` prints PR 9, whose description links PR 6;
- * `api graphql` answers the head lookup and snapshot queries.
+ * `api graphql` answers the head lookup and snapshot queries, each read as JSON from standard input and logged with
+ * its host and variables to `gh-requests.log`.
  */
 const FAKE_GH = String.raw`
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
 const args = process.argv.slice(2)
 appendFileSync(new URL('./gh.log', import.meta.url), JSON.stringify(args) + '\n')
 const reply = (data) => { process.stdout.write(JSON.stringify({ data })); process.exit(0) }
@@ -74,9 +78,10 @@ if (args[0] !== 'api' || args[1] !== 'graphql') {
   process.stderr.write('unexpected gh invocation\n')
   process.exit(2)
 }
-const fields = Object.fromEntries(args.flatMap((arg, index) => args[index - 1] === '-f' ? [[arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]] : []))
-if ('branch' in fields) {
-  reply({ repository: { defaultBranchRef: { name: 'main' }, pullRequests: { nodes: fields.branch === 'feat' ? [{ number: 7, isCrossRepository: false }] : [] } } })
+const { query, variables } = JSON.parse(readFileSync(0, 'utf8'))
+appendFileSync(new URL('./gh-requests.log', import.meta.url), JSON.stringify({ host: args[args.indexOf('--hostname') + 1], variables }) + '\n')
+if ('branch' in variables) {
+  reply({ repository: { defaultBranchRef: { name: 'main' }, pullRequests: { nodes: variables.branch === 'feat' ? [{ number: 7, isCrossRepository: false }] : [] } } })
 }
 const node = (number) => ({
   id: 'pull-' + number,
@@ -98,6 +103,9 @@ const node = (number) => ({
   mergeStateStatus: number === 7 ? 'BLOCKED' : 'CLEAN',
   reviewDecision: null,
   viewerCanUpdateBranch: false,
+  viewerCanUpdate: false,
+  viewerCanClose: false,
+  viewerCanReopen: false,
   canBeRebased: false,
   viewerCanEnableAutoMerge: false,
   viewerCanDisableAutoMerge: false,
@@ -118,7 +126,7 @@ const node = (number) => ({
 })
 const data = {}
 let repository
-for (const match of fields.query.matchAll(/(r\d+): repository\(|(p\d+): pullRequest\(number: (\d+)\)/g)) {
+for (const match of query.matchAll(/(r\d+): repository\(|(p\d+): pullRequest\(number: (\d+)\)/g)) {
   if (match[1] !== undefined) data[repository = match[1]] = {}
   else data[repository][match[2]] = node(Number(match[3]))
 }
@@ -259,7 +267,8 @@ async function load(mode: 'native' | 'ptc' = 'native') {
 
   const modules = new Map<string, unknown>([
     ['@deepseek-ai/dsh-llm', LlmRuntime],
-    ['@deepseek-ai/dsh-session', SessionStore],
+    ['@deepseek-ai/dsh-session-store', SessionStore],
+    ['@deepseek-ai/dsh-session-data-persisted', PersistedSessionDataService],
     ['@deepseek-ai/dsh-session-projection', SessionProjectionRegistry],
     ['@deepseek-ai/dsh-system-prompt', SystemPrompt],
     ['@deepseek-ai/dsh-fs-local', LocalFileSystem],
@@ -278,7 +287,6 @@ async function load(mode: 'native' | 'ptc' = 'native') {
     ['@deepseek-ai/dsh-experimental-forge-session', ForgeSessionService],
   ])
   const configs: Record<string, readonly string[]> = {
-    '@deepseek-ai/dsh-agent-loop': ['agents: []'],
     '@deepseek-ai/dsh-shell-env': [`dshHome: ${JSON.stringify(join(root, 'dsh-home'))}`],
     '@deepseek-ai/dsh-sandbox-policy': ['mode: danger-full-access'],
     '@deepseek-ai/dsh-bash-local': ['timeoutMs: 20000'],
@@ -366,6 +374,11 @@ async function runTurn(ctx: Context, root: string, sessionId: string, calls: rea
 /** Arguments of every fake `gh` invocation in call order. */
 async function ghCalls(root: string): Promise<string[][]> {
   return (await readFile(join(root, 'gh.log'), 'utf8')).trim().split('\n').map(line => JSON.parse(line) as string[])
+}
+
+/** The host and variables of each GraphQL request the `gh` fixture received. */
+async function ghRequests(root: string): Promise<unknown[]> {
+  return (await readFile(join(root, 'gh-requests.log'), 'utf8')).trim().split('\n').map((line): unknown => JSON.parse(line))
 }
 
 function byUrl(entries: readonly SessionChangeRequest[]): SessionChangeRequest[] {
@@ -489,8 +502,7 @@ suite('forge-session through a real cordis.yml Loader composition', () => {
 
     expect(model.requests).toHaveLength(4)
     await expectScriptedBindings(ctx, agent.session, root)
-    const lookups = await ghCalls(root)
-    expect(lookups.find(args => args.includes('branch=feat'))).toEqual(expect.arrayContaining(['--hostname', 'github.com', 'owner=octo', 'name=demo']))
+    expect(await ghRequests(root)).toContainEqual({ host: 'github.com', variables: { owner: 'octo', name: 'demo', branch: 'feat' } })
 
     const listener = vi.fn<SessionChangeRequestsListener>()
     ctx.forgeSession.watch(agent.session, listener)
@@ -499,10 +511,10 @@ suite('forge-session through a real cordis.yml Loader composition', () => {
       : null)).toEqual([['Change 7', 'pending'], ['Change 8', 'success'], ['Change 9', 'success']]) })
 
     const entry = [...ctx.loader.entries()].find(candidate => candidate.options.name === 'cordis:@deepseek-ai/dsh-experimental-forge-session')
-    const row = ctx.sessionProjections.checkpoint(agent.session).forgeChangeRequests
+    const row = checkpointRowsOf(ctx, agent.session).forgeChangeRequests
     await entry?.fiber?.dispose()
-    expect(ctx.sessionProjections.checkpoint(agent.session)).toHaveProperty('forgeChangeRequests', row)
-    expect(ctx.sessionProjections.checkpoint(ctx.sessions.create())).not.toHaveProperty('forgeChangeRequests')
+    expect(checkpointRowsOf(ctx, agent.session)).toHaveProperty('forgeChangeRequests', row)
+    expect(checkpointRowsOf(ctx, await createLiveSession(ctx, { id: brandString<SessionId>('forge-after-unit-unload') }))).not.toHaveProperty('forgeChangeRequests')
   }, 60_000)
 
   it('binds the pull requests that shell calls inside a PTC program push, create, and view', async () => {
@@ -528,20 +540,20 @@ suite('forge-session through a real cordis.yml Loader composition', () => {
       return loaded
     }
     const { ctx } = await started()
-    const session = ctx.sessions.create()
-    expect(ctx.sessionProjections.checkpoint(session).forgeChangeRequests?.ver).toBe(version)
+    const session = await createLiveSession(ctx, { id: brandString<SessionId>('forge-rule-folding') })
+    expect(checkpointRowsOf(ctx, session).forgeChangeRequests?.ver).toBe(version)
     // Providers unload before forge-session at shutdown; the folded rules, and so the checkpointed version, stay.
     for (const entry of ctx.loader.entries()) {
       if (/forge-git(?:hub|lab)'?$/.test(entry.options.name)) await entry.fiber?.dispose()
     }
     await new Promise((resolve) => { setImmediate(resolve) })
     expect(ctx.forge.changeRequestFromUrl('https://github.com/octo/demo/pull/1')).toBeUndefined()
-    expect(ctx.sessionProjections.checkpoint(session).forgeChangeRequests?.ver).toBe(version)
+    expect(checkpointRowsOf(ctx, session).forgeChangeRequests?.ver).toBe(version)
     await ctx.fiber.dispose()
     context = undefined
     if (root !== undefined) await rm(root, { recursive: true, force: true })
     const restarted = await started()
-    expect(restarted.ctx.sessionProjections.checkpoint(restarted.ctx.sessions.create()).forgeChangeRequests?.ver).toBe(version)
+    expect(checkpointRowsOf(restarted.ctx, await createLiveSession(restarted.ctx, { id: brandString<SessionId>('forge-rule-folding-restarted') })).forgeChangeRequests?.ver).toBe(version)
   }, 60_000)
 
   it.each(['native', 'ptc'] as const)('binds the merge requests glab creates and views through the %s executor, and polls them through the GitLab provider', async (mode) => {

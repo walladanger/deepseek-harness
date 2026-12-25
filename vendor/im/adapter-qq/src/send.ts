@@ -24,7 +24,9 @@
  *
  * Outside the passive window (`target.referrer` absent, window closed, or budget spent) the body simply carries no
  * passive field: that is a 主动 message, which the platform accepts under its own frequency quota and refuses with
- * `22009` / `40034100` / `40054002`, classified by `errors.ts`.
+ * `22009` / `40034100` / `40054002`, classified by `errors.ts`. A chat without the 主动消息 permission refuses it
+ * with `40034105`, and that failure names which case the reply was in (`PassiveManager.explain`): nothing answered, a
+ * spent window or a spent budget — the platform's own answer says only "no permission".
  *
  * The reuse above needs `SendOptions.idempotencyKey`: without one, nothing correlates two attempts of the same part,
  * so every attempt books a fresh sequence and a transport failure whose request did reach the platform could publish
@@ -48,6 +50,7 @@ import { type QqAddress, type QqMessageRequest, parseChatId } from './api.ts'
 import type { QQBot } from './bot.ts'
 import { type QQReferrer } from './decode.ts'
 import { QqApiError } from './errors.ts'
+import { isMarkdownFallbackPayload } from './modes/shared.ts'
 import { referrerOf, type PassiveTicket } from './passive.ts'
 
 /** Window in which the platform recalls a message : two minutes after the send, for every chat type. */
@@ -55,6 +58,9 @@ export const DELETE_WINDOW_MS = 2 * 60 * 1000
 
 /** Platform code of the `(msg_id, msg_seq)` dedupe rejection . */
 export const DEDUPE_CODE = 40054005
+
+/** Platform code of an active message the chat does not allow: the reply answered no event inside a passive window. */
+export const ACTIVE_MESSAGE_REFUSED_CODE = 40034105
 
 /**
  * Prefix the message body's `event_id` carries. The gateway reports the interaction as `d.id` (a bare uuid) and
@@ -65,6 +71,18 @@ export const EVENT_ID_PREFIX = 'INTERACTION_CREATE:'
 
 /** Platform code of an `event_id` the platform will not take as a message body field. */
 export const INVALID_EVENT_ID_CODE = 40034025
+
+/**
+ * Platform codes where QQ definitively rejected the passive reply field (`event_id` or `msg_id`) without publishing,
+ * so one active send cannot duplicate anything. Dedupe (`40054005`) is deliberately excluded: a reused sequence may
+ * already have published.
+ */
+export const PASSIVE_FALLBACK_CODES: ReadonlySet<number> = new Set([
+  INVALID_EVENT_ID_CODE,
+  40034128,
+  40034005,
+  304103,
+])
 
 /**
  * `event_id` of a click in the form the message body expects.
@@ -100,6 +118,9 @@ export function messageKindOf(msgType: number | undefined) {
  * reports a broken target instead of retrying a request that cannot succeed.
  */
 function addressOf(bot: QQBot, target: Target): QqAddress {
+  if (target.chat.type === 'thread') {
+    throw new PlatformError('invalid', `${bot.id}: QQ official bot does not support thread chats`, { published: 'no' })
+  }
   try {
     return parseChatId(target.chat.id)
   } catch (error) {
@@ -193,9 +214,16 @@ function isDedupe(error: unknown) {
   return QqApiError.is(error) && error.code === DEDUPE_CODE
 }
 
-/** Whether a failure is the platform refusing the `event_id` carried by the body (see {@link EVENT_ID_PREFIX}). */
-function isInvalidEventId(error: unknown) {
-  return QqApiError.is(error) && error.code === INVALID_EVENT_ID_CODE
+/** Whether a failure is the platform definitively refusing the passive reply field without publishing. */
+function canFallBackToActive(error: unknown, ticket: PassiveTicket | undefined): boolean {
+  if (!ticket || !QqApiError.is(error) || error.code === undefined || error.published === 'unknown') return false
+  if (error.code === INVALID_EVENT_ID_CODE) return ticket.field === 'event_id'
+  return PASSIVE_FALLBACK_CODES.has(error.code)
+}
+
+/** Whether a failure is the platform refusing an active message on this chat ({@link ACTIVE_MESSAGE_REFUSED_CODE}). */
+function isActiveMessageRefused(error: unknown) {
+  return QqApiError.is(error) && error.code === ACTIVE_MESSAGE_REFUSED_CODE
 }
 
 /**
@@ -215,11 +243,63 @@ function alreadyPublished(bot: QQBot, ticket: PassiveTicket, cause: unknown) {
   )
 }
 
+/** Send one `QqMessageRequest` with passive bookkeeping, dedupe bump and passive-rejection active fallback. */
+async function sendSingleRequest(
+  bot: QQBot,
+  address: QqAddress,
+  body: QqMessageRequest,
+  target: Target,
+  idempotencyKey: string | undefined,
+  quote: string | undefined,
+  signal: AbortSignal | undefined,
+): Promise<SentPart> {
+  const referrer = referrerOf(target)
+  let ticket = claim(bot, referrer, idempotencyKey)
+  let dedupeRetried = false
+  let passiveFellBack = false
+  for (;;) {
+    const request = fillRequest(body, ticket, quote)
+    try {
+      const answer = await bot.api.sendMessage(address, request, signal)
+      const refIdx = answer.ext_info?.ref_idx
+      return {
+        id: answer.id,
+        kind: messageKindOf(request.msg_type),
+        time: Date.now(),
+        ...refIdx ? { aliases: [refIdx] } : {},
+        raw: answer,
+      }
+    } catch (error) {
+      // A passive field that QQ definitively refused published nothing, so one active send cannot duplicate it.
+      if (canFallBackToActive(error, ticket) && !passiveFellBack) {
+        passiveFellBack = true
+        ticket = undefined
+        continue
+      }
+      // An active send the platform refuses names why it had to be active: the platform's own answer only says "no
+      // permission", which reads like a permission the chat was thought to grant.
+      if (ticket === undefined && isActiveMessageRefused(error)) {
+        throw new PlatformError(
+          'permission',
+          `${bot.id}: ${bot.passive.explain(referrer)}, and this chat does not allow active messages`,
+          { code: ACTIVE_MESSAGE_REFUSED_CODE, published: 'no', cause: error },
+        )
+      }
+      if (!isDedupe(error) || dedupeRetried) throw error
+      if (ticket?.reused) throw alreadyPublished(bot, ticket, error)
+      const next = claim(bot, referrer, idempotencyKey, true)
+      if (!next) throw error
+      dedupeRetried = true
+      ticket = next
+    }
+  }
+}
+
 /**
- * Publish one serialized payload of a mode, with the passive bookkeeping of.
+ * Publish one serialized payload of a mode, with passive bookkeeping and Markdown image fallback attachment delivery.
  *
  * @param bot - the adapter (REST client, passive manager, mode payload contract).
- * @param payload - the mode's `QqMessageRequest` (without the passive fields).
+ * @param payload - the mode's `QqMessageRequest` or `QqMarkdownFallbackPayload` (without passive fields).
  * @param target - target chat; `target.referrer` enables the passive reply.
  * @param ctx - part index, quote target and send options.
  * @returns the published part: platform message id, `msg_type` kind, send time and the raw answer.
@@ -231,40 +311,62 @@ export async function sendMessagePayload(
   ctx: SendContext,
 ): Promise<SentPart> {
   const address = addressOf(bot, target)
-  const body = asMessageRequest(payload)
-  const idempotencyKey = partKey(ctx)
-  const referrer = referrerOf(target)
-  let ticket = claim(bot, referrer, idempotencyKey)
-  let dedupeRetried = false
-  let eventIdFellBack = false
-  for (;;) {
-    const request = fillRequest(body, ticket, ctx.quote)
-    try {
-      const answer = await bot.api.sendMessage(address, request, ctx.options.signal)
-      const refIdx = answer.ext_info?.ref_idx
-      return {
-        id: answer.id,
-        kind: messageKindOf(request.msg_type),
-        time: Date.now(),
-        ...refIdx ? { aliases: [refIdx] } : {},
-        raw: answer,
-      }
-    } catch (error) {
- // A click whose event id the platform refuses falls back to one active send: the refusal published nothing, so the
- // reply without the passive field cannot duplicate it.
-      if (isInvalidEventId(error) && ticket?.field === 'event_id' && !eventIdFellBack) {
-        eventIdFellBack = true
-        ticket = undefined
-        continue
-      }
-      if (!isDedupe(error) || dedupeRetried) throw error
-      if (ticket?.reused) throw alreadyPublished(bot, ticket, error)
-      const next = claim(bot, referrer, idempotencyKey, true)
-      if (!next) throw error
-      dedupeRetried = true
-      ticket = next
+  const baseKey = partKey(ctx)
+
+  if (isMarkdownFallbackPayload(payload)) {
+    const body = asMessageRequest(payload.message)
+    const fallbackMedia = payload.fallbackMedia.filter(
+      (fileInfo): fileInfo is string => typeof fileInfo === 'string' && fileInfo.length > 0,
+    )
+    if (!fallbackMedia.length) {
+      return await sendSingleRequest(bot, address, body, target, baseKey, ctx.quote, ctx.options.signal)
     }
+
+    const mdContent = typeof body.markdown?.content === 'string' ? body.markdown.content : ''
+    const hasVisibleMarkdown = mdContent.replace(/\u200B/g, '').trim().length > 0
+    const hasKeyboard = Boolean(body.keyboard?.content?.rows?.length)
+
+    let primaryPart: SentPart | undefined
+    if (hasVisibleMarkdown || hasKeyboard) {
+      const mdBody: QqMessageRequest = !mdContent && hasKeyboard
+        ? { ...body, markdown: { ...body.markdown, content: '\u200B' } }
+        : body
+      primaryPart = await sendSingleRequest(bot, address, mdBody, target, baseKey, ctx.quote, ctx.options.signal)
+    }
+
+    let firstMediaPart: SentPart | undefined
+    for (let i = 0; i < fallbackMedia.length; i++) {
+      const mediaBody: QqMessageRequest = {
+        msg_type: 7,
+        content: ' ',
+        media: { file_info: fallbackMedia[i]! },
+      }
+      const alreadyPublishedPart = Boolean(primaryPart || firstMediaPart)
+      const mediaKey = alreadyPublishedPart
+        ? (baseKey === undefined ? undefined : `${baseKey}:fallback:${i}`)
+        : baseKey
+      const mediaQuote = alreadyPublishedPart ? undefined : ctx.quote
+      if (alreadyPublishedPart) {
+        try {
+          const sent = await sendSingleRequest(bot, address, mediaBody, target, mediaKey, mediaQuote, ctx.options.signal)
+          firstMediaPart ??= sent
+        } catch (error) {
+          bot.ctx.logger.warn(
+            'qq: failed to send fallback msg_type:7 media attachment: %s',
+            error instanceof Error ? error.message : String(error),
+          )
+        }
+      } else {
+        const sent = await sendSingleRequest(bot, address, mediaBody, target, mediaKey, mediaQuote, ctx.options.signal)
+        firstMediaPart ??= sent
+      }
+    }
+
+    return primaryPart ?? firstMediaPart!
   }
+
+  const body = asMessageRequest(payload)
+  return await sendSingleRequest(bot, address, body, target, baseKey, ctx.quote, ctx.options.signal)
 }
 
 /**

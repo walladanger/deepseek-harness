@@ -26,7 +26,7 @@
       "path": "../connection/tsconfig.host.json"
     },
     {
-      "path": "../../host/webserver"
+      "path": "../../host/webserver/tsconfig.host.json"
     },
     {
       "path": "../../bundle/web-app"
@@ -39,6 +39,9 @@
     },
     {
       "path": "../../api/remote-access/tsconfig.host.json"
+    },
+    {
+      "path": "../../host/device-hub/tsconfig.host.json"
     }
   ]
 }

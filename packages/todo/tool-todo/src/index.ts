@@ -54,7 +54,7 @@ export interface ReminderConfig {
 export interface Config {
   /**
    * Required deployment choice for whether several todos may be `in_progress` at once. True suits
-   * agents that run work concurrently — subagents, background commands, workflow fan-out — and the
+   * agents that run subagents or commands concurrently, and the
    * description then instructs the model to mark every actively worked task. False restores the
    * single-active discipline: the description asks for exactly one, and a call marking more is
    * rejected.
@@ -172,6 +172,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   })
   ctx.tools.register(defineTool({
     name: TODO_WRITE_TOOL_NAME,
+    host: 'independent',
     description: describe(allowParallel),
     parameters: {
       todos: {

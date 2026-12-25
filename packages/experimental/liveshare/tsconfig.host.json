@@ -13,6 +13,7 @@
     { "path": "../../util/brand" },
     { "path": "../../util/values" },
     { "path": "../../core/session" },
+    { "path": "../../core/session-store" },
     { "path": "../../core/agent" },
     { "path": "../../core/agent-default-model" },
     { "path": "../../core/scope" },
@@ -30,8 +31,9 @@
     { "path": "../../workspace/workspace" },
     { "path": "../../api/session-controller/tsconfig.host.json" },
     { "path": "../../session/session-projection" },
+    { "path": "../../session/working-directory" },
     { "path": "../liveshare-protocol/tsconfig.host.json" },
-    { "path": "../../client/modules" },
+    { "path": "../../client/modules/tsconfig.host.json" },
     { "path": "../../host/frontend-static" },
     {
       "path": "../../util/error"

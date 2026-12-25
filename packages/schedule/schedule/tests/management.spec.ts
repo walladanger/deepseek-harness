@@ -15,6 +15,7 @@ import { scheduleDomain, scheduleTaskSchema } from '../src/storage.ts'
 import { agentFor, boundTask, gatedScheduleBackend, harness, seededTask, seedTasks, storedSession, type HarnessAgent } from './harness.ts'
 import { MemoryMediaPool } from '../../../storage/storage-domain/tests/helpers/memory-backend.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { registerTestAgent } from '@deepseek-ai/dsh-agent-loop-testkit'
 
 const active: Awaited<ReturnType<typeof harness>>[] = []
 const beforeDispose: (() => Promise<void>)[] = []
@@ -197,7 +198,7 @@ it('rejects a missing designated Session before storing the task', async () => {
 it.each([false, true])('rejects an archived target without activation, live Agent: %s', async (live) => {
   const test = await setup()
   const sessionId = brandString<SessionId>('archived-target')
-  if (live) await test.ctx.agents.register(agentFor(test.ctx, sessionId))
+  if (live) await registerTestAgent(test.ctx, await agentFor(test.ctx, sessionId))
   test.ctx.provide('workspaceRegistry', { archivedSessionIds: [sessionId] })
   await expect(test.service.remoteCreate({ title: 'Archived', prompt: 'Prompt', timing: { kind: 'rrule', rrule: daily },
     target: { kind: 'session', sessionId } })).rejects.toMatchObject({
@@ -435,10 +436,10 @@ it('returns not found for unknown task updates and deletions', async () => {
 
 it('tells live involved Sessions about committed changes without activating stored ones', async () => {
   const test = await setup()
-  const actor = agentFor(test.ctx, 'actor')
-  const target = agentFor(test.ctx, 'target')
-  await test.ctx.agents.register(actor)
-  await test.ctx.agents.register(target)
+  const actor = await agentFor(test.ctx, 'actor')
+  const target = await agentFor(test.ctx, 'target')
+  await registerTestAgent(test.ctx, actor)
+  await registerTestAgent(test.ctx, target)
   const warn = vi.spyOn(test.ctx.logger, 'warn')
   const created = await test.service.create({
     title: 'Title\nchange: forged', prompt: 'Prompt', timing: { kind: 'rrule', rrule: daily },
@@ -483,10 +484,10 @@ it('tells live involved Sessions about committed changes without activating stor
 
 it('tells other live involved Sessions about Session-bound updates and deletions without activating stored ones', async () => {
   const test = await setup()
-  const owner = agentFor(test.ctx, 'owner')
-  const editor = agentFor(test.ctx, 'editor')
-  await test.ctx.agents.register(owner)
-  await test.ctx.agents.register(editor)
+  const owner = await agentFor(test.ctx, 'owner')
+  const editor = await agentFor(test.ctx, 'editor')
+  await registerTestAgent(test.ctx, owner)
+  await registerTestAgent(test.ctx, editor)
   const created = await test.service.create({ prompt: 'Keep', title: 'Keep', timing: { kind: 'every', every_seconds: 300 }, target: { kind: 'session', sessionId: owner.session.id } }, owner.session.id)
   // A stored Session without a live Agent, then a live editor, become involved through the shared management API.
   await test.service.edit({ id: created.id, action: 'update', patch: { title: 'Stored edit' } }, brandString<SessionId>('stored'))
@@ -504,10 +505,10 @@ it('tells other live involved Sessions about Session-bound updates and deletions
 
 it('stops the Host tasks of an archived Session and tells the other live involved Sessions', async () => {
   const test = await setup()
-  const editor = agentFor(test.ctx, 'editor')
-  const archived = agentFor(test.ctx, 'archived')
-  await test.ctx.agents.register(editor)
-  await test.ctx.agents.register(archived)
+  const editor = await agentFor(test.ctx, 'editor')
+  const archived = await agentFor(test.ctx, 'archived')
+  await registerTestAgent(test.ctx, editor)
+  await registerTestAgent(test.ctx, archived)
   const stopped = await test.service.create({
     title: 'Stopped', prompt: 'Prompt', timing: { kind: 'rrule', rrule: daily }, target: { kind: 'session', sessionId: archived.session.id },
   }, editor.session.id)
@@ -525,7 +526,7 @@ it('stops the Host tasks of an archived Session and tells the other live involve
 
 it('commits runtime delivery through the service and exposes its receipt', async () => {
   const test = await setup()
-  const target = agentFor(test.ctx, 'delivery-target')
+  const target = await agentFor(test.ctx, 'delivery-target')
   test.resolve.mockResolvedValue({ agent: target })
   const created = await test.service.remoteCreate({
     title: 'Deliver', prompt: 'Deliver',
@@ -540,7 +541,7 @@ it('commits runtime delivery through the service and exposes its receipt', async
 
 it('queues one manual execution until whole-agent idle and consolidates repeated requests', async () => {
   const test = await setup()
-  const target = agentFor(test.ctx, 'manual-target')
+  const target = await agentFor(test.ctx, 'manual-target')
   const idle = Promise.withResolvers<undefined>()
   target.whenIdle = vi.fn(() => idle.promise)
   Object.assign(target, { status: 'running' })

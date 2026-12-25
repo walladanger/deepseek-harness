@@ -191,7 +191,7 @@ describe('driver — open', () => {
     const driver = createStreamDriver(bot)
     const target = direct()
 
-    const media: QqMessageRequest = { msg_type: 7, content: ' ', media: { file_info: 'file_info' } }
+    const media: QqMessageRequest = { msg_type: 7, media: { file_info: 'file_info' } }
     await expect(driver.open({ draft: { msg_type: 7, tag: 'img', media: {} as never }, resolved: new Map() } as never, media, tickContext(target)))
       .rejects.toMatchObject({ name: 'StreamLimitError', violation: { kind: 'shape' } })
 
@@ -208,6 +208,19 @@ describe('driver — open', () => {
     const driver = createStreamDriver(bot)
     await expect(driver.open(prepared('a'), payload('a'), tickContext({ chat: { id: DIRECT, type: 'direct' } })))
       .rejects.toMatchObject({ name: 'StreamLimitError', violation: { kind: 'budget' } })
+    expect(calls).toHaveLength(0)
+  })
+
+  it('rejects a thread target cleanly with PlatformError(invalid, published: no)', async () => {
+    const { bot, calls } = await mount()
+    const driver = createStreamDriver(bot)
+    const threadTarget: Target = {
+      chat: { id: `${DIRECT}#ROBOT1.0_root`, type: 'thread', parent: { id: DIRECT, type: 'direct' }, rootMessageId: 'ROBOT1.0_root' },
+      referrer: referrer(),
+    }
+    const error = await driver.open(prepared('a'), payload('a'), tickContext(threadTarget)).catch(error => error)
+    expect(error).toBeInstanceOf(PlatformError)
+    expect(error).toMatchObject({ kind: 'invalid', published: 'no' })
     expect(calls).toHaveLength(0)
   })
 })

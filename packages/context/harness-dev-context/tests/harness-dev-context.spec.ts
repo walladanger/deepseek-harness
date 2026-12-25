@@ -10,6 +10,8 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import type { SessionId, Session } from '@deepseek-ai/dsh-session'
 import { renderContextSnapshot, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
+import type { ExecHostPolicyService } from '@deepseek-ai/dsh-exec-host-policy'
+import type { WorkingDirectoryService } from '@deepseek-ai/dsh-working-directory'
 import * as HarnessDevContext from '../src/index.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
@@ -83,10 +85,11 @@ async function promptLoop(systemPromptUpdate: SystemPromptUpdate | undefined) {
   ctx.llm.registerAdapter([ROUTE.provider], adapter)
   await ctx.plugin(HarnessDevContext)
   const harness = await mountAgentLoopTestHarness(ctx)
-  /** Resume the Session's complete log under a new Agent, as a restarted process does. */
-  const resume = async (session: Session, id: string): Promise<Agent> => (await ctx.agents.create({
-    sessionId: brandString<SessionId>(id), agentOptions: ROUTE, seed: [...session.snapshotEvents()],
-  })).agent
+  /** Import the Session's complete log under a new Agent. */
+  const resume = async (session: Session, id: string): Promise<Agent> => {
+    const data = await ctx.sessionData.create(brandString<SessionId>(id), undefined, { seed: session.snapshotEvents() })
+    return (await ctx.agents.createFromData(data, { agentOptions: ROUTE })).agent
+  }
   /** One turn under an earlier release: the given paragraphs and no value contexts. */
   const earlierSession = async (source = LEGACY_SOURCE, web = LEGACY_WEB): Promise<Agent> => {
     const earlierRelease = ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
@@ -152,6 +155,29 @@ describe('harness-dev-context', () => {
     expect(disposed.sections.filter(entry => entry.name === 'harness:source' || entry.name === 'app:web-surface')).toEqual([])
     expect(admittedMessages(disposed)).toEqual([])
     expect(disposed.contexts).toEqual([])
+  })
+
+  it.each([
+    ['the model cannot switch hosts', false, []],
+    ['the model can switch hosts', true, ['harness:source', 'app:web-surface']],
+    ['no exec-host-policy service reports the mode', undefined, ['harness:source', 'app:web-surface']],
+  ] as const)('reports the checkout and Web GUI URL to an Agent on a selected execution host unless that host is its only machine (%s)', async (_name, canSwitch, names) => {
+    const { ctx, harness } = await promptLoop(undefined)
+    const selected = new Set<object>()
+    if (canSwitch !== undefined) ctx.provide('execHostPolicy', { canSwitchHosts: () => canSwitch } satisfies Pick<ExecHostPolicyService, 'canSwitchHosts'>)
+    ctx.provide('workingDirectory', {
+      host: (session: object) => selected.has(session) ? { id: 'build', cwd: '/srv/app' } : undefined,
+    } satisfies Pick<WorkingDirectoryService, 'host'>)
+    const agent = await harness.create(brandString<SessionId>(`exec-host-${String(canSwitch)}`), ROUTE)
+    const contextNames = async () => (await ctx.systemPrompt.assemble({ agent })).contexts
+      .filter(entry => entry.name === 'harness:source' || entry.name === 'app:web-surface')
+      .filter(entry => entry.text.length > 0).map(entry => entry.name)
+    expect(await contextNames()).toEqual(['harness:source', 'app:web-surface'])
+    selected.add(agent.session)
+    expect(await contextNames()).toEqual(names)
+    // The sections keep the system prompt unchanged.
+    expect((await ctx.systemPrompt.assemble({ agent })).sections.map(entry => entry.name))
+      .toEqual(expect.arrayContaining(['harness:source', 'app:web-surface']))
   })
 
   it.each([

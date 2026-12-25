@@ -78,6 +78,9 @@ export function pullRequestNode(number: number, overrides: Record<string, unknow
     mergeStateStatus: 'CLEAN',
     reviewDecision: null,
     viewerCanUpdateBranch: false,
+    viewerCanUpdate: false,
+    viewerCanClose: false,
+    viewerCanReopen: false,
     canBeRebased: false,
     viewerCanEnableAutoMerge: false,
     viewerCanDisableAutoMerge: false,
@@ -111,4 +114,32 @@ export interface ThreadPage {
 /** One review thread connection page with the threads' resolution, followed by the page after `next` when it is a cursor. */
 export function threadPage(resolved: readonly boolean[], next: string | null = null): ThreadPage {
   return { pageInfo: { hasNextPage: next !== null, endCursor: next }, nodes: resolved.map(isResolved => ({ isResolved })) }
+}
+
+/** One `gh` run: its arguments and what it received on standard input. */
+export interface GhCall {
+  readonly args: readonly string[]
+  readonly input: string | undefined
+}
+
+/** One GraphQL request: its host, document, and variables. */
+export interface GraphqlRequest {
+  readonly host: string
+  readonly query: string
+  readonly variables: Readonly<Record<string, unknown>>
+}
+
+/** The arguments of a `gh api graphql` run that reads its request from standard input. */
+export function graphqlArgs(host: string): string[] {
+  return ['api', 'graphql', '--hostname', host, '--input', '-']
+}
+
+/** The document of the GraphQL request a `gh` run received on standard input; empty for a run without one. */
+export function queryOf(input: string | undefined): string {
+  return requestOf(input).query
+}
+
+/** The document and variables a `gh` run received on standard input; an empty document for a run without one. */
+export function requestOf(input: string | undefined): Omit<GraphqlRequest, 'host'> {
+  return input === undefined ? { query: '', variables: {} } : JSON.parse(input) as Omit<GraphqlRequest, 'host'>
 }

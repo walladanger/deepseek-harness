@@ -1,3 +1,5 @@
+/* oxlint-disable typescript/no-unsafe-assignment -- Vitest asymmetric matchers are typed as any. */
+
 import { Context, CordisError, FiberState, type Fiber } from '@deepseek-ai/cordis'
 import { describe, expect, it } from 'vitest'
 
@@ -140,12 +142,12 @@ describe('Cordis effect ownership', () => {
 
   it('resolves dependencies that internal/plugin adds before child activation', async () => {
     const ctx = new Context()
-    ctx.provide('late-inject', {})
+    ctx.provide('lateInject', {})
     let applyCalls = 0
 
     ctx.on('internal/plugin', (fiber) => {
       if (fiber.name !== 'loader-shaped' || fiber.uid === null) return
-      fiber.inject['late-inject'] = {}
+      fiber.inject['lateInject'] = {}
     })
 
     const fiber = await ctx.plugin({
@@ -168,7 +170,9 @@ describe('Cordis child publication ownership', () => {
       if (fiber.name === plugin.name) throw new Error('publication failed')
     })
 
-    expect(() => ctx.plugin(plugin)).toThrow('publication failed')
+    expect(() => { ctx.plugin(plugin) }).toThrow(expect.objectContaining({
+      errors: expect.arrayContaining([expect.objectContaining({ message: expect.stringContaining('publication failed') })]),
+    }))
     expect(ctx.registry.has(plugin)).toBe(false)
   })
 

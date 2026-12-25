@@ -81,7 +81,7 @@ async function setup(script: ConstructorParameters<typeof MockAdapter>[0], enabl
   roots.push(storageRoot)
   await ctx.plugin(JsonlSessionPersistence, { root: storageRoot })
   await ctx.plugin(TestSessionQuery)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   await ctx.plugin(SubagentService)
   await ctx.plugin(ToolSubagentControl)
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
@@ -254,6 +254,7 @@ describe('dsh-tool-team', () => {
     const leadAssembly = await assembly(ctx, lead)
     expect(teamTools(leadAssembly)).toEqual(TEAM_TOOLS)
     const teamTool = (name: string) => ctx.tools.get(name, scopeOf(lead.ctx))
+    expect(TEAM_TOOLS.map(name => teamTool(name)?.host)).toEqual(TEAM_TOOLS.map(() => 'independent'))
     expect(teamTool('team_task_get')?.isConcurrencySafe?.({ task_id: '1' })).toBe(true)
     expect(teamTool('team_task_list')?.isConcurrencySafe?.({})).toBe(true)
     for (const name of ['team_task_create', 'team_task_update']) {
@@ -316,11 +317,12 @@ describe('dsh-tool-team', () => {
     const { ctx, lead, adapter } = await setup([textResponse('parent answer'), textResponse('fork answer')])
     await runTurn(lead, 'Parent task')
     const seed = lead.session.snapshotEvents()
-    const handle = await ctx.agents.create({
-      sessionId: brandString<SessionId>('ordinary-team-fork'),
-      seed,
-      inheritedEventCount: SessionLogOffset(seed.length),
-      meta: { parentSession: lead.id, isSeeded: true },
+    const data = await ctx.sessionData.create(
+      brandString<SessionId>('ordinary-team-fork'),
+      { parentSession: lead.id, isSeeded: true },
+      { seed, inheritedEventCount: SessionLogOffset(seed.length), signal: SIGNAL },
+    )
+    const handle = await ctx.agents.createFromData(data, {
       agentOptions: { provider: 'mock', model: 'mock' },
       signal: SIGNAL,
     })
@@ -364,11 +366,12 @@ describe('dsh-tool-team', () => {
     await waitNoAgent(ctx, teammateId)
     await using persisted = await ctx.sessionPersistence.open(teammateId, 'read')
     const { events: seed } = await persisted.read()
-    const handle = await ctx.agents.create({
-      sessionId: brandString<SessionId>('fork-from-teammate'),
-      seed,
-      inheritedEventCount: SessionLogOffset(seed.length),
-      meta: { parentSession: teammateId, isSeeded: true },
+    const data = await ctx.sessionData.create(
+      brandString<SessionId>('fork-from-teammate'),
+      { parentSession: teammateId, isSeeded: true },
+      { seed, inheritedEventCount: SessionLogOffset(seed.length), signal: SIGNAL },
+    )
+    const handle = await ctx.agents.createFromData(data, {
       agentOptions: { provider: 'mock', model: 'mock' },
       signal: SIGNAL,
     })

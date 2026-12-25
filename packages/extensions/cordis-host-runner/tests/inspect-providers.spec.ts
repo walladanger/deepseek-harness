@@ -1,11 +1,12 @@
 import { createRequire } from 'node:module'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRegistry, { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { describe, expect, it } from 'vitest'
-import { queryServiceApi } from '../src/api-catalog.ts'
+import { queryEventApi, queryServiceApi } from '../src/api-catalog.ts'
 import DynamicCordisRunnerService from '../src/index.ts'
 import { hostInspectProviders } from '../src/inspect-providers.ts'
 
@@ -19,6 +20,7 @@ import { hostInspectProviders } from '../src/inspect-providers.ts'
 async function host(): Promise<Context> {
   const ctx = new Context()
   // The tool registry injects `systemPrompt`; nothing under test registers a prompt section.
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRegistry)
@@ -27,6 +29,12 @@ async function host(): Promise<Context> {
 }
 
 describe('the first-party Host inspect providers', () => {
+  it('includes the request header reason type when inspecting Session events', () => {
+    expect(queryEventApi('session/event')).toHaveProperty('referencedTypes', expect.arrayContaining([
+      expect.objectContaining({ name: 'RequestHeaderReason' }),
+    ]))
+  })
+
   it('exposes Schedule submission, candidate text, and persistence acknowledgement', () => {
     const result = queryServiceApi('schedule')
     const acknowledgement: unknown = expect.stringContaining(
@@ -69,6 +77,7 @@ describe('the first-party Host inspect providers', () => {
 
   it('lists the tools an Agent can call directly from its root', async () => {
     const ctx = new Context()
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRegistry)

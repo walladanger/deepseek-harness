@@ -1,4 +1,6 @@
-/** Published PDF and spreadsheet chunks retain their bundled license notices. */
+/**
+ * Published PDF, frontmatter, and spreadsheet chunks retain their bundled license notices and lazy boundaries.
+ */
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'

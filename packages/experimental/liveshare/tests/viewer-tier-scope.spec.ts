@@ -13,11 +13,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { MemorySessionDataService, createUnpublishedSession, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope, type Scope } from '@deepseek-ai/dsh-scope'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { SESSION_FORMAT_VERSION, Session, type SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -56,9 +56,9 @@ function describeTool(execution: ForkToolExecution) {
 }
 
 /** A session-scoped Agent stand-in the real tool runtime can drive without an AgentLoop. */
-function standInAgent(id: SessionId, cwd: string): Omit<Agent, 'ctx'> {
-  const agentSession = Session.create(id, [], {
-    version: SESSION_FORMAT_VERSION, id, createdAt: 0, cwd, isSeeded: false,
+async function standInAgent(id: SessionId, cwd: string): Promise<Omit<Agent, 'ctx'>> {
+  const agentSession = await createUnpublishedSession(ctx, {
+    id, seed: [], header: { version: SESSION_FORMAT_VERSION, id, createdAt: 0, cwd, isSeeded: false },
   })
   const unsupported = (): never => { throw new Error('this test Agent does not support Inbox mutations') }
   return {
@@ -73,6 +73,7 @@ function standInAgent(id: SessionId, cwd: string): Omit<Agent, 'ctx'> {
     status: 'idle',
     send: () => {},
     followup: () => {},
+    wake: () => {},
     steer: () => {},
     inject: () => {},
     cancel: () => {},
@@ -100,7 +101,6 @@ async function install(
     cwd: root,
     resolvePolicy: () => ({ mode: 'workspace-write', workspaceRoot: root, sessionId: shared.session.id }),
     fs: ctx.fs,
-    tools: ctx.tools,
     describe: describeTool,
     confinedExecution: confined,
     ...(tier === 'write' ? { write: { mayWrite: () => true } } : {}),
@@ -116,6 +116,7 @@ beforeEach(async () => {
 
   ctx = new Context()
   provideWorkingDirectoryFixture(ctx, root)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
@@ -123,7 +124,7 @@ beforeEach(async () => {
   await ctx.plugin(LocalFileSystem, { cwd: root })
   await ctx.plugin(ToolFs)
 
-  const key = standInAgent(brandString<SessionId>(session), root)
+  const key = await standInAgent(brandString<SessionId>(session), root)
   let minted: Scope | undefined
   await ctx.plugin(Object.assign(
     (inner: Context) => { minted = createScope(inner, key) },
@@ -162,8 +163,7 @@ const text = (result: { readonly content: readonly { readonly type: string; read
 describe('viewer tier scope', () => {
   it('drives the shared Session at the view tier, and refuses a read outside the granted workspace', async () => {
     access = await install('view', await ctx.fs.resolve(root))
-    expect(access.readConfined).toBe(true)
-    expect(access.writeConfined).toBe(false)
+    expect(access.tier).toBe('view')
 
     // Inside the grant the turn reads, which is what "drives the loop" means for this tier.
     const inside = await call('read', { file_path: join(root, 'inside.txt') })
@@ -192,7 +192,7 @@ describe('viewer tier scope', () => {
 
   it('writes only inside the granted workspace at the write tier', async () => {
     access = await install('write', await ctx.fs.resolve(root))
-    expect(access.writeConfined).toBe(true)
+    expect(access.tier).toBe('write')
 
     const inside = await call('write', { file_path: join(root, 'inside.txt'), content: 'viewer\n' })
     expect(inside.isError).toBe(false)

@@ -150,21 +150,39 @@ export interface TextSelection {
 }
 
 /**
+ * Clamp a paragraph selection when it adds no visible text outside its source.
+ * Paragraph (triple-click) selection of a source's last block ends at the next element.
+ */
+function endInSource(range: Range, source: HTMLElement, selection: Selection): Range | null {
+  if (source.contains(range.endContainer)) return range
+  const tail = range.cloneRange()
+  tail.setStart(source, source.childNodes.length)
+  const clamped = range.cloneRange()
+  clamped.setEnd(source, source.childNodes.length)
+  if (clamped.collapsed) return null
+  // Compare visible text on both sides. Raw DOM text retains soft breaks and omits <br>.
+  if (tail.toString().trim() !== '' && selection.toString().trim() !== selectedText({ source, range: clamped })) return null
+  return clamped
+}
+
+/**
  * Find a single noncollapsed selection inside one enabled source.
+ * A range that ends after its source with no additional visible text ends at the source instead.
  * @param root - mounted interaction area.
  * @param selection - browser selection in that area's document.
  * @returns the selected source and range, or null across sources and excluded content.
  */
 export function readTextSelection(root: HTMLElement, selection: Selection | null): TextSelection | null {
   if (selection === null || selection.rangeCount !== 1 || selection.isCollapsed) return null
-  const range = selection.getRangeAt(0)
   // A text container has no `closest`, so its parent element answers.
   const sourceOf = (node: Node): HTMLElement | null => (node as Partial<Element>).closest?.<HTMLElement>('[data-text-interaction-source]')
     ?? node.parentElement?.closest<HTMLElement>('[data-text-interaction-source]') ?? null
-  const source = sourceOf(range.startContainer)
-  if (source === null || source !== sourceOf(range.endContainer) || !root.contains(source)
+  const selected = selection.getRangeAt(0)
+  const source = sourceOf(selected.startContainer)
+  if (source === null || !root.contains(source)
     || source.closest('[hidden], [inert], [data-text-interaction-exclude]') !== null) return null
-  return { source, range }
+  const range = endInSource(selected, source, selection)
+  return range === null || sourceOf(range.endContainer) !== source ? null : { source, range }
 }
 
 /**

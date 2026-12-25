@@ -20,7 +20,11 @@ interface CompatibilityJob {
   'runs-on': string
   if: string
   env: Record<string, string>
-  strategy: { 'fail-fast': boolean; matrix: { include: Array<{ node: string | number; name: string; runner: string; gate_concurrency: string; build: string }> } }
+  strategy: {
+    'fail-fast': boolean
+    'max-parallel': number
+    matrix: { include: Array<{ node: string | number; name: string; runner: string; gate_concurrency: string; build: string }> }
+  }
   steps: Step[]
 }
 
@@ -47,6 +51,7 @@ function route(options: { mode?: string; author?: string; repository?: string; f
   return evaluate(job['runs-on'], {
     vars: { DSH_CI_FAILOVER_LINUX: options.mode ?? 'selfhosted' },
     github: {
+      event_name: 'pull_request',
       repository: 'deepseek-harness/deepseek-harness',
       actor: options.actor ?? 'maintainer',
       event: { pull_request: {
@@ -82,9 +87,23 @@ describe('Node compatibility self-hosted routing', () => {
     expect(route({ repository: '' })).toBe('ubuntu-latest')
   })
 
+  it('admits a master push to the persistent pool only during Linux failover', () => {
+    for (const [ref, mode, expected] of [
+      ['refs/heads/master', 'selfhosted', labels],
+      ['refs/heads/master', '', 'ubuntu-latest'],
+      ['refs/heads/topic', 'selfhosted', 'ubuntu-latest'],
+    ] as const) {
+      expect(evaluate(job['runs-on'], {
+        github: { event_name: 'push', ref, event: {} },
+        vars: { DSH_CI_FAILOVER_LINUX: mode },
+        matrix: { runner: 'ubuntu-latest' },
+      })).toEqual(expected)
+    }
+  })
+
   it('preserves the supported version jobs and their concurrency', () => {
-    expect(job.if).toBe("github.event_name == 'pull_request'")
     expect(job.strategy['fail-fast']).toBe(false)
+    expect(job.strategy['max-parallel']).toBe(2)
     expect(job.strategy.matrix.include).toEqual([
       { node: '24.22.3', name: 'node 24.22.3', runner: 'ubuntu-latest', gate_concurrency: '1', build: '1' },
       { node: 26, name: 'node 26', runner: 'ubuntu-latest', gate_concurrency: '1', build: '' },

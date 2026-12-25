@@ -29,7 +29,7 @@ describe('web e2e: preset roster guidance', () => {
 
   it('shows the shipped roster with mode help and a read-only view, and no editing actions', async () => {
     onTestFailed(() => saveFailureShot(page, 'preset-roster-section'))
-    await expect.poll(() => page.locator('[data-agent-preset-id]').count()).toBe(4)
+    await expect.poll(() => page.locator('[data-agent-preset-id]').count()).toBe(5)
     const snapshot = await captureStableAria(page, '[role="dialog"]', scaffold.workspaceCwd)
     await compareOrRefreshGolden(join(EXPECTED, 'section.expected.md'), snapshot, mode)
     expect(snapshot).toContain('让 Agent 帮我创建预设模式')
@@ -76,7 +76,7 @@ describe('web e2e: preset roster guidance', () => {
     // in the Loader's own dialect.
     const shown = await viewer.locator('pre').textContent()
     expect(shown).toContain("- id: persona\n  name: '@deepseek-ai/dsh-persona'\n")
-    expect(shown).toContain('- id: workflow-ptc\n')
+    expect(shown).toContain('- id: tool-subagent\n')
     expect(shown).toContain("disabled: !!js process.platform === 'win32'\n")
     expect(shown).not.toContain('__jsExpr')
     expect(await viewer.getByRole('textbox').count()).toBe(0)

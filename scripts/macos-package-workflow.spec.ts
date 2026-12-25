@@ -4,12 +4,21 @@ import { resolve } from 'node:path'
 import yaml from 'js-yaml'
 import { describe, expect, it } from 'vitest'
 
+it.each(['macos-package.yml', 'macos-intel-package.yml', 'cua-helper-package-macos.yml'])(
+  'queues %s without replacing pending Mac builds',
+  (filename) => {
+    const workflow = yaml.load(readFileSync(resolve(import.meta.dirname, `../.github/workflows/${filename}`), 'utf8'))
+    expect(workflow).toMatchObject({
+      concurrency: { group: 'macos-desktop-package', queue: 'max', 'cancel-in-progress': false },
+    })
+  },
+)
+
 describe.each(['arm64', 'x64'])('macOS %s packaging', (arch) => {
   const filename = arch === 'arm64' ? 'macos-package.yml' : 'macos-intel-package.yml'
   const workflow = yaml.load(readFileSync(resolve(import.meta.dirname, `../.github/workflows/${filename}`), 'utf8')) as {
     on: Record<string, unknown>
     permissions: Record<string, string>
-    concurrency: { group: string; 'cancel-in-progress': boolean }
     jobs: Record<string, {
       'runs-on': string[]
       env: Record<string, string>
@@ -35,14 +44,13 @@ describe.each(['arm64', 'x64'])('macOS %s packaging', (arch) => {
     expect(Object.keys(workflow.on)).toEqual(['workflow_dispatch'])
     expect(workflow.jobs.package!.env.PACKAGE_VERSION_MODE).toBe("${{ inputs.version_mode == 'follow-dsh' && 'product' || inputs.version_mode == 'build-number' && 'auto' || inputs.version_mode }}")
     expect(workflow.on.workflow_dispatch).toMatchObject({ inputs: {
-      update_channel: { default: 'stable', options: ['stable', 'nightly'] },
+      update_channel: { default: 'stable', options: ['stable', 'develop', 'nightly'] },
       version_mode: { default: 'default', options: ['default', 'follow-dsh', 'build-number', 'manual'] },
     } })
     expect(workflow.jobs.package).not.toHaveProperty('name')
     expect(workflow.on.workflow_dispatch).toMatchObject({ inputs: { test_release_id: { type: 'string', default: '', required: false } } })
     expect(workflow.on.workflow_dispatch).not.toHaveProperty('inputs.publish')
     expect(workflow.permissions).toEqual({ contents: 'read' })
-    expect(workflow.concurrency).toEqual({ group: 'macos-desktop-package', 'cancel-in-progress': false })
     expect(workflow.jobs.package!['runs-on']).toEqual(['self-hosted', 'macOS', 'ARM64', 'dsh-mac-package-trial'])
     const steps = workflow.jobs.package!.steps
     expect(steps.find(step => step.id === 'checkout')?.with).toMatchObject({ 'persist-credentials': false, clean: true })
@@ -85,13 +93,15 @@ describe.each(['arm64', 'x64'])('macOS %s packaging', (arch) => {
     expect(workflow.jobs.package!.env.PACKAGE_MACOS_ZIP_COMPRESSION_LEVEL).toBe('${{ inputs.compression_level }}')
   })
 
-  it('stages the notarized Computer Use helpers after the configuration check and before packing the runtime', () => {
+  it('stages the target Computer Use helper after the configuration check and before packing the runtime', () => {
     const steps = workflow.jobs.package!.steps
-    const staging = steps.findIndex(step => step.name === 'Build and stage notarized Computer Use helpers')
+    const staging = steps.findIndex(step => step.name === 'Build and stage the notarized Computer Use helper')
+    expect(steps[staging]?.env?.CUA_DESKTOP_ARCH).toBe('${{ env.DSH_DESKTOP_TARGET_ARCH }}')
     expect(staging).toBeGreaterThan(steps.findIndex(step => step.name === 'Check packaging configuration and toolchain'))
     expect(staging).toBeLessThan(steps.findIndex(step => step.name === 'Build signed installers'))
     const run = steps[staging]?.run ?? ''
     // Sources whose dsh does not ship the bundle, or that predate helper packaging, skip staging.
+    expect(run).toContain("optionalDependencies?.['@deepseek-ai/dsh-cua-macos']")
     expect(run.indexOf("dependencies?.['@deepseek-ai/dsh-cua-bundle']")).toBeLessThan(run.indexOf('scripts/cua-helper/package.ts --out'))
     expect(run.indexOf('[[ ! -f scripts/cua-helper/package.ts ]]')).toBeLessThan(run.indexOf('scripts/cua-helper/package.ts --out'))
     expect(run).toContain('pnpm exec tsx scripts/cua-helper/package.ts --out dist/cua-helper')

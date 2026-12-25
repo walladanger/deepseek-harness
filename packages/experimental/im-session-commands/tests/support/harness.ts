@@ -5,7 +5,7 @@
  * redelivery a no-op — and the dsh command registry the passthrough executes against.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { Satori, h } from '@deepseek-ai/cordis-plugin-im-core'
+import { Satori, createThreadChat, h, normalize } from '@deepseek-ai/cordis-plugin-im-core'
 import { FakeAdapter, createTextMode } from '@deepseek-ai/cordis-plugin-im-core/src/testing.ts'
 import type { ChatRef, Fragment, InboundMessage } from '@deepseek-ai/cordis-plugin-im-core'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
@@ -16,6 +16,7 @@ import {
 import { Config as ImConfigSchema } from '@deepseek-ai/dsh-im/src/config.ts'
 import { ImError } from '@deepseek-ai/dsh-im/src/error.ts'
 import { ImIntake } from '@deepseek-ai/dsh-im/src/intake.ts'
+import { ImSourceRegistry } from '@deepseek-ai/dsh-im/src/sources.ts'
 import { ImStore } from '@deepseek-ai/dsh-im/src/store.ts'
 import {
   boot, cleanRoots, type BootOptions, type SessionsHarness,
@@ -47,8 +48,8 @@ export interface CommandsHarness {
 
 /** The chat every test delivers into. */
 export const CHAT: ChatRef = { id: 'chat', type: 'group' }
-/** A thread of {@link CHAT}. */
-export const THREAD = 'th-1'
+/** A thread chat under {@link CHAT}. */
+export const THREAD_CHAT: ChatRef = createThreadChat(CHAT, 'om_root')
 
 const harnesses: CommandsHarness[] = []
 
@@ -58,9 +59,7 @@ export async function bootCommands(
 ): Promise<CommandsHarness> {
   const base = await boot(options)
   const ctx = base.ctx
-  const imConfig: ImConfig = ImConfigSchema({
-    sources: [{ id: 'team', bot: 'fake:bot', writable: true, store: 'all' }], retryIntervalMs: 60_000,
-  })
+  const imConfig: ImConfig = ImConfigSchema({ retryIntervalMs: 60_000 })
   // Mount the fake platform onto the agent context: `bot.send`/`receive` stay the real core implementation.
   await ctx.plugin(Satori)
   await ctx.plugin(FakeAdapter, { modes: { text: createTextMode() }, selfId: 'bot-user' })
@@ -70,9 +69,13 @@ export async function bootCommands(
   await store.start()
   const replies: Reply[] = []
   const seenReplyOps = new Map<string, string>()
+  const sources = new ImSourceRegistry(imConfig, { validate: () => {}, changed: () => {} })
+  sources.start(Date.now())
   const intake = new ImIntake(ctx, imConfig, store, {
+    sources,
     event: (message, source) => event(bot, message, source, replies, seenReplyOps),
   })
+  sources.provide({ id: 'team', bot: 'fake:bot', writable: true })
   ctx.on('satori/receive', session => intake.receive(session))
   // The plugin only reads `ctx.im.sessions`; the send funnel has its own package tests.
   ctx.provide('im', { sessions: base.host })
@@ -132,7 +135,7 @@ export function inbound(text: string, patch: Partial<InboundMessage> = {}): Inbo
     id: `m-${++sequence}`,
     chat: CHAT,
     sender: { id: 'user-1', name: 'User' },
-    content: h('message', h.text(text)),
+    content: normalize(h('message', h.text(text))),
     mentions: { self: true, all: false, users: [] },
     time: 1000,
     referrer: undefined,

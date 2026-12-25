@@ -7,6 +7,8 @@ on:
       - docs/production-agent-guide
 permissions:
   contents: read
+env:
+  DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER: ${{ vars.DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER }}
 jobs:
   production-tracker:
     runs-on: ubuntu-latest

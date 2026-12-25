@@ -1,22 +1,11 @@
 /**
- * The per-tab context menu, opened by a secondary press on the chip. It carries
- * the close gesture and whatever the embedder appends; the copy and float
- * gestures have no menu item — copying is an embedder API, floating is a drag
- * released clear of the surface. A menu that would hold no item at all renders
- * no popup, so a secondary press on a chip with nothing to offer shows nothing.
- * Presentational — it renders what its props supply and dismisses itself on
- * outside presses or an unmodified Escape, returning menu focus to its tab.
- *
- * It renders in a portal, positioned against the control that opened it. The tab
- * strip clips its overflow on purpose (so it never becomes a scroll container
- * that claims a drag), and a menu drawn inside the strip would be clipped with
- * it; a portal puts it above every clipping ancestor. React still bubbles the
- * portal's synthetic events through the strip, which is why the press guards
- * below remain necessary.
+ * Opens a tab's actions in a portal to escape strip clipping. Guard presses because React events still
+ * bubble through the strip. Dismissal restores tab focus and empty menus stay hidden.
+ * @see [Interaction rules worth keeping](../../../README.md#interaction-rules-worth-keeping)
  */
 import { MenuSurface } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { Children, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { CSSProperties, ReactNode } from 'react'
+import { Children, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { focusWithoutRing, modalSelector, observeComposition } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { DockLabels } from '../contract/adapter.ts'
@@ -56,6 +45,9 @@ export function TabMenu({ labels, anchor, onClose, onDismiss, extras }: TabMenuP
   const self = useRef<HTMLDivElement | null>(null)
   const [position, setPosition] = useState<CSSProperties | undefined>(undefined)
   const hasItems = onClose !== undefined || Children.toArray(extras).some(item => item !== '')
+  const stopPointerDown = useCallback((event: ReactPointerEvent) => { event.stopPropagation() }, [])
+  const stopClick = useCallback((event: ReactMouseEvent) => { event.stopPropagation() }, [])
+  const stopAuxClick = useCallback((event: ReactMouseEvent) => { event.stopPropagation() }, [])
 
   useLayoutEffect(() => {
     if (self.current === null) return
@@ -107,9 +99,9 @@ export function TabMenu({ labels, anchor, onClose, onDismiss, extras }: TabMenuP
       style={position ?? { visibility: 'hidden', top: 0, left: 0 }}
       // Portal events reach the owning chip: a press would start its drag,
       // a click would focus it, and a middle click would close it.
-      onPointerDown={(event) => { event.stopPropagation() }}
-      onClick={(event) => { event.stopPropagation() }}
-      onAuxClick={(event) => { event.stopPropagation() }}
+      onPointerDown={stopPointerDown}
+      onClick={stopClick}
+      onAuxClick={stopAuxClick}
     >
       {onClose !== undefined && (
         <button type="button" role="menuitem" className={css.menuItem} data-dockkit-menu-close onClick={onClose}>

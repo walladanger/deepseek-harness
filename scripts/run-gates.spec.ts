@@ -364,17 +364,30 @@ describe('gate graph validation', () => {
     }
   })
 
-  it('requires complete Session format references locally and in CI', () => {
+  it.each([
+    {
+      name: 'requires complete Session format references locally and in CI',
+      id: 'persistence-formats',
+      script: 'verify-persistence-formats',
+      command: 'tsx scripts/persistence-formats.ts',
+    },
+    {
+      name: 'checks documentation single-home ownership in doc-sync, doc-quick, and ci-static',
+      id: 'doc-ownership',
+      script: 'verify-doc-ownership',
+      command: 'tsx scripts/verify-doc-ownership.ts',
+    },
+  ])('$name', ({ id, script, command }) => {
     const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
       scripts: Record<string, string>
     }
     for (const mode of ['doc-sync', 'doc-quick', 'ci-static'] as const) {
       expect(withPnpmEntrypoint(() => gatesForMode(mode))).toContainEqual(expect.objectContaining({
-        id: 'persistence-formats',
-        displayCommand: 'pnpm run verify-persistence-formats',
+        id,
+        displayCommand: `pnpm run ${script}`,
       }))
     }
-    expect(scripts['verify-persistence-formats']).toBe('tsx scripts/persistence-formats.ts')
+    expect(scripts[script]).toBe(command)
   })
 
   it('keeps package-group subsystem ownership in the documentation gate', () => {
@@ -396,13 +409,6 @@ describe('gate graph validation', () => {
     expect(quick).toEqual(full.filter(gate => gate.quick === true))
   })
 
-  it('checks the recorded npm dependency catalog in both documentation aggregates', () => {
-    for (const mode of ['doc-sync', 'doc-quick'] as const) {
-      expect(withPnpmEntrypoint(() => gatesForMode(mode).find(gate => gate.id === 'dependency-catalog')))
-        .toMatchObject({ args: ['/private/pnpm.cjs', 'run', 'verify-dependency-catalog'] })
-    }
-  })
-
   it('keeps the hygiene aggregate aligned with the package script checks', () => {
     const ids = withPnpmEntrypoint(() => gatesForMode('hygiene').map(subject => subject.id))
 
@@ -410,7 +416,9 @@ describe('gate graph validation', () => {
       'rescope-vendor', 'publint', 'constraints', 'default-product-isolation', 'product-use', 'official-bundle-catalog', 'provider-data', 'package-dependencies', 'application-entrypoints',
       'dsh-package-licenses', 'node-next-types', 'client-package-consumer-types',
       'optional-dependency-imports', 'client-packages', 'installer-locales', 'locale-metadata', 'client-ui-i18n', 'client-route-resolution', 'no-bare-dispatcher',
-      'plugin-record-callers', 'no-unknown-casts', 'empty-catch', 'css-selectors', 'theme-attributes', 'cordis-root', 'no-top-level-await', 'plugin-entry-exports',
+      'typescript-compiler', 'plugin-record-callers', 'exec-host-functions', 'no-unknown-casts',
+      'no-new-deprecated-api-uses', 'no-nested-ternary', 'empty-catch', 'typed-errors',
+      'css-selectors', 'theme-attributes', 'cordis-root', 'cordis-service-keys', 'no-top-level-await', 'plugin-entry-exports',
       'cordis-config', 'runtime-closure',
     ])
   })
@@ -441,9 +449,9 @@ describe('gate graph validation', () => {
   it('schedules the longest documentation leaves before short checks', () => {
     const ids = withPnpmEntrypoint(() => gatesForMode('doc-sync').map(subject => subject.id))
 
-    expect(ids.slice(0, 11)).toEqual([
+    expect(ids.slice(0, 10)).toEqual([
       'doc-typecheck', 'docs-site-build', 'doc-graphs', 'cli-help', 'markdown-links', 'type-equivalence',
-      'cordis-catalog', 'cordis-inspect-catalog', 'workflow-guest', 'mermaid', 'translation-pairing',
+      'cordis-catalog', 'cordis-inspect-catalog', 'mermaid', 'translation-pairing',
     ])
   })
 
@@ -477,6 +485,26 @@ describe('gate graph validation', () => {
   )
 
   it.each(['ci-primary', 'ci-static', 'check-all', 'hygiene'] as const)(
+    'rejects new nested conditionals in %s',
+    (mode) => {
+      const gate = withPnpmEntrypoint(() => gatesForMode(mode).find(subject => subject.id === 'no-nested-ternary'))
+
+      expect(gate?.args).toContain('verify-no-nested-ternary')
+      expect(gate?.allowFailure).not.toBe(true)
+    },
+  )
+
+  it.each(['ci-primary', 'ci-static', 'check-all', 'hygiene'] as const)(
+    'rejects new deprecated API uses in %s',
+    (mode) => {
+      const gate = withPnpmEntrypoint(() => gatesForMode(mode).find(subject => subject.id === 'no-new-deprecated-api-uses'))
+
+      expect(gate?.args).toContain('verify-no-new-deprecated-api-uses')
+      expect(gate?.allowFailure).not.toBe(true)
+    },
+  )
+
+  it.each(['ci-primary', 'ci-static', 'check-all', 'hygiene'] as const)(
     'rejects silent empty catches in %s',
     (mode) => {
       const gate = withPnpmEntrypoint(() => gatesForMode(mode).find(subject => subject.id === 'empty-catch'))
@@ -487,11 +515,31 @@ describe('gate graph validation', () => {
   )
 
   it.each(['ci-primary', 'ci-static', 'check-all', 'hygiene'] as const)(
+    'enforces typed error checks in %s',
+    (mode) => {
+      const gate = withPnpmEntrypoint(() => gatesForMode(mode).find(subject => subject.id === 'typed-errors'))
+
+      expect(gate?.args).toContain('verify-typed-errors')
+      expect(gate?.allowFailure).not.toBe(true)
+    },
+  )
+
+  it.each(['ci-primary', 'ci-static', 'check-all', 'hygiene'] as const)(
     'rejects new Cordis root reads in %s',
     (mode) => {
       const gate = withPnpmEntrypoint(() => gatesForMode(mode).find(subject => subject.id === 'cordis-root'))
 
       expect(gate?.args).toContain('verify-cordis-root')
+      expect(gate?.allowFailure).not.toBe(true)
+    },
+  )
+
+  it.each(['ci-primary', 'ci-static', 'check-all', 'hygiene'] as const)(
+    'rejects legacy dot-separated Cordis service keys in %s',
+    (mode) => {
+      const gate = withPnpmEntrypoint(() => gatesForMode(mode).find(subject => subject.id === 'cordis-service-keys'))
+
+      expect(gate?.args).toContain('verify-cordis-service-keys')
       expect(gate?.allowFailure).not.toBe(true)
     },
   )
@@ -793,8 +841,8 @@ describe('gate graph validation', () => {
     ['1/2', true],
     ['2/2', false],
   ] as const)('runs coverage file shard %s with the exempt heavy suites only on the first shard', (shard, ownsExempt) => {
-    const subject = withEnv('DSH_COVERAGE_SHARD', shard, () => withEnv('DSH_COVERAGE_PARTITIONS', '4', () =>
-      withPnpmEntrypoint(() => gatesForMode('ci-coverage-shard'))))
+    const subject = withPlatform('linux', () => withEnv('DSH_COVERAGE_SHARD', shard, () => withEnv('DSH_COVERAGE_PARTITIONS', '4', () =>
+      withPnpmEntrypoint(() => gatesForMode('ci-coverage-shard')))))
 
     expect(subject.map(item => [item.id, item.needs ?? []])).toEqual([
       ['native-system', []],
@@ -804,6 +852,26 @@ describe('gate graph validation', () => {
     expect(subject[1]).toMatchObject({
       args: ['/private/pnpm.cjs', 'run', 'test:coverage:partitioned'],
       env: { DSH_COVERAGE_EXEMPT_HEAVY: '1' },
+    })
+  })
+
+  it.each([
+    ['1/2', true],
+    ['2/2', false],
+  ] as const)('provisions Electron before the Windows coverage file shard %s', (shard, ownsExempt) => {
+    const subject = withPlatform('win32', () => withEnv('DSH_COVERAGE_SHARD', shard, () => withEnv('DSH_COVERAGE_PARTITIONS', '4', () =>
+      withPnpmEntrypoint(() => gatesForMode('ci-coverage-shard')))))
+
+    expect(subject.map(item => [item.id, item.needs ?? []])).toEqual([
+      ['native-system', []],
+      ['electron-install', []],
+      ['coverage', ['native-system', 'electron-install']],
+      ...ownsExempt ? [['coverage-exempt-heavy', ['native-system']]] : [],
+    ])
+    expect(subject.find(item => item.id === 'electron-install')).toMatchObject({
+      env: { ELECTRON_GET_USE_PROXY: '1' },
+      retries: 2,
+      retryDelayMs: 15000,
     })
   })
 
@@ -1043,7 +1111,6 @@ describe('Node compatibility graph', () => {
         'exec',
         'vitest',
         'run',
-        'packages/workflow/workflow-ptc/tests/source-runtime.compat.spec.ts',
         'packages/session/session-persistence-jsonl/tests/zstd.compat.spec.ts',
         'apps/cli/tests/source-launch.compat.spec.ts',
         'scripts/vitest-environment.compat.spec.ts',
@@ -1181,6 +1248,7 @@ describe('Node 24 lane ownership', () => {
         'apps/cli/tests/profiles/headless/tests/source-tool.built.e2e.ts',
         'apps/desktop/tests/acl-skill.built.e2e.ts',
         'apps/desktop/tests/installed-docs-asar.built.e2e.ts',
+        'packages/test-support/agent-loop-testkit/tests/built-register-test-agent.e2e.ts',
         'packages/subprocess/subprocess-local/tests/spawn-runner-built.e2e.ts',
         'packages/subagent/subagent-codex/tests/loader-composition.e2e.ts',
         'packages/subagent/subagent-claude-code/tests/loader-composition.e2e.ts',

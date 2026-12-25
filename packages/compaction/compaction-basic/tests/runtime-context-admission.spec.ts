@@ -23,7 +23,7 @@ class CompactionAdapter extends LlmAdapter {
 
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     const last = options.messages.at(-1)
-    const summarizing = last?.content.some(block => block.type === 'text' && block.text.includes('acting as a compaction engine')) === true
+    const summarizing = last?.content.some(block => block.type === 'text' && block.text.includes('CONTEXT CHECKPOINT COMPACTION')) === true
     if (summarizing) this.summaries.push(options)
     else this.conversation.push(options)
     if (!summarizing && this.conversation.length === 1) {
@@ -53,7 +53,7 @@ it('retains required cwd in the first request after proactive compaction with op
       name: 'work', description: 'Do work.', parameters: {}, async execute() { return [{ type: 'text', text: 'work done' }] },
     }))
     await ctx.plugin(BasicCompaction, {
-      auto: true, thresholdRatio: 0.5, headroomTokens: 0, retainTokens: 20, maxTokens: 32, compactionRetries: 0,
+      auto: true, thresholdRatio: 0.5, headroomTokens: 0, quoteTokens: 20, maxTokens: 32,
     })
     const harness = await mountAgentLoopTestHarness(ctx)
     const agent = await harness.create(brandString<SessionId>('compaction-admission'), { provider: 'mock', model: 'mock' }, { cwd: root })

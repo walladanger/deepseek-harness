@@ -99,7 +99,7 @@ function setPageUrl(url: string): void {
 
 describe('ui-settings-general apply', () => {
   it('declares the services it uses', () => {
-    expect(inject).toEqual(['slots', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'shortcuts', 'modules', 'remoteAccess'])
+    expect(inject).toEqual(['slots', 'locale', 'connection', 'remote', 'remote:settings', 'configForms', 'shortcuts', 'modules', 'remoteAccess'])
   })
 
   it('fills the five seats of the shell it declares, with the locale-following General label', async ({ mock, start }) => {
@@ -135,8 +135,7 @@ describe('ui-settings-general apply', () => {
 
   it('reports a Coding Tools toggle only when a known value changes to the requested one', async ({ mock, start }) => {
     const { c } = await client(mock, start)
-    const track = vi.fn()
-    c.ctx.provide('productAnalytics', { enabled: true, track } as never)
+    const track = vi.spyOn(c.ctx.productAnalytics, 'track')
     const form = c.ctx.configForms.get<{ enabled: boolean }>('ui-settings')
     const snapshot = form.getSnapshot()
     let value: { enabled: boolean } | undefined = { enabled: false }
@@ -221,12 +220,12 @@ describe('ui-settings-general apply', () => {
 
   it('removes the Desktop channel row and shell subscription when its plugin unloads', async ({ mock, start }) => {
     const unsubscribe = vi.fn()
-    let state = { channel: 'stable' as 'nightly' | 'stable', unlocked: false, changing: false }
-    const save = vi.fn(async (channel: 'nightly' | 'stable') => {
+    let state = { channel: 'stable' as 'nightly' | 'stable' | 'develop', unlocked: false, changing: false }
+    const save = vi.fn(async (channel: 'nightly' | 'stable' | 'develop') => {
       state = { ...state, channel, unlocked: true }
       return { kind: 'applied' as const, state }
     })
-    const channels: DesktopChannelBridge = { get: async () => state, set: save,
+    const channels: DesktopChannelBridge = { get: async () => state, set: save, unlockNightly: () => save('nightly'),
       subscribe: () => unsubscribe }
     const open = vi.fn(async () => {})
     vi.stubGlobal('dshDesktop', { protocolVersion: 1, updates: { channels,
